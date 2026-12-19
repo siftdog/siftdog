@@ -18,6 +18,7 @@ from .crawl import normalize_start_url, traverse
 from .extract import extract
 from .fetch import BLOCKED, FetchError
 from .leaks import TOO_LONG, scan_all
+from .metering import metered
 from .models import (
     CrawlRequest,
     CrawlResponse,
@@ -133,13 +134,15 @@ async def _search(
         raise OperationError(403, reason)
     req = scope_search(req, policy)
     record.update(include_domains=req.include_domains, exclude_domains=req.exclude_domains)
-    try:
-        results, images = await service.search(req, policy)
-    except ProviderError as e:
-        # Log it too: with a single backend there is no fallback chain to log the reason.
-        # ProviderError messages name the backend and status, never the query or the key.
-        log.warning("search failed: %s", e)
-        raise OperationError(502, str(e)) from e
+    async with metered(service.meter, policy, "search", req, 1) as count:
+        try:
+            results, images = await service.search(req, policy)
+        except ProviderError as e:
+            # Log it too: with a single backend there is no fallback chain to log the reason.
+            # ProviderError messages name the backend and status, never the query or the key.
+            log.warning("search failed: %s", e)
+            raise OperationError(502, str(e)) from e
+        count(1)
 
     answer = None
     if req.include_answer:
@@ -205,9 +208,12 @@ async def _extract(
             url=url, raw_content=doc.content, images=doc.images if req.include_images else []
         )
 
-    outcomes = await asyncio.gather(*(one(u) for u in urls))
+    async with metered(service.meter, policy, "extract", req, len(urls)) as count:
+        outcomes = await asyncio.gather(*(one(u) for u in urls))
+        results = [o for o in outcomes if isinstance(o, ExtractResult)]
+        count(len(results))
     return ExtractResponse(
-        results=[o for o in outcomes if isinstance(o, ExtractResult)],
+        results=results,
         failed_results=[o for o in outcomes if isinstance(o, FailedResult)],
         response_time=round(time.perf_counter() - start, 2),
     )
@@ -246,17 +252,20 @@ async def _crawl(
 ) -> CrawlResponse:
     start = time.perf_counter()
     await scope_traversal(service, settings, req, policy, "crawl")
-    try:
-        base_url, _, docs = await traverse(
-            req,
-            service.fetcher,
-            fetch_leaves=True,
-            fmt=req.format,
-            advanced=req.extract_depth == "advanced",
-            allow=policy.allows_url,
-        )
-    except re.error as e:
-        raise OperationError(400, f"invalid path/domain regex: {e}") from e
+    async with metered(service.meter, policy, "crawl", req, req.limit) as count:
+        try:
+            base_url, _, docs = await traverse(
+                req,
+                service.fetcher,
+                fetch_leaves=True,
+                fmt=req.format,
+                advanced=req.extract_depth == "advanced",
+                allow=policy.allows_url,
+            )
+        except re.error as e:
+            raise OperationError(400, f"invalid path/domain regex: {e}") from e
+        docs = [d for d in docs if d.content]
+        count(len(docs))
     return CrawlResponse(
         base_url=base_url,
         results=[
@@ -264,7 +273,6 @@ async def _crawl(
                 url=d.url, raw_content=d.content, images=d.images if req.include_images else []
             )
             for d in docs
-            if d.content
         ],
         response_time=round(time.perf_counter() - start, 2),
     )
@@ -284,12 +292,14 @@ async def _map(
 ) -> MapResponse:
     start = time.perf_counter()
     await scope_traversal(service, settings, req, policy, "map")
-    try:
-        base_url, urls, _ = await traverse(
-            req, service.fetcher, fetch_leaves=False, allow=policy.allows_url
-        )
-    except re.error as e:
-        raise OperationError(400, f"invalid path/domain regex: {e}") from e
+    async with metered(service.meter, policy, "map", req, req.limit) as count:
+        try:
+            base_url, urls, _ = await traverse(
+                req, service.fetcher, fetch_leaves=False, allow=policy.allows_url
+            )
+        except re.error as e:
+            raise OperationError(400, f"invalid path/domain regex: {e}") from e
+        count(len(urls))
     return MapResponse(
         base_url=base_url, results=urls, response_time=round(time.perf_counter() - start, 2)
     )

@@ -123,7 +123,8 @@ class Refusal:
     key_id: str | None = None
 
 
-def _parse(name: str, raw: dict[str, Any], base: Policy) -> Policy:
+def parse_policy(name: str, raw: dict[str, Any], base: Policy = UNRESTRICTED) -> Policy:
+    """One agent's rules from their settings, as in a policy file section, on top of `base`."""
     unknown = set(raw) - _FIELDS - {"key", "key_sha256"}
     if unknown:
         raise PolicyError(f"[{name}]: unknown setting(s) {', '.join(sorted(unknown))}")
@@ -364,7 +365,7 @@ class PolicySet:
         unknown = set(raw) - {"default", "keys"}
         if unknown:
             raise PolicyError(f"unknown section(s) in {source}: {', '.join(sorted(unknown))}")
-        default = _parse("default", raw.get("default", {}), UNRESTRICTED)
+        default = parse_policy("default", raw.get("default", {}), UNRESTRICTED)
         if "key" in raw.get("default", {}) or "key_sha256" in raw.get("default", {}):
             raise PolicyError("[default] can't have a key; put keys under [keys.<name>]")
         entries = [
@@ -376,7 +377,7 @@ class PolicySet:
             if not isinstance(section, dict):
                 raise PolicyError(f"[keys.{name}] must be a table")
             label = f"keys.{name}"
-            rules[name] = replace(_parse(label, section, default), name=name)
+            rules[name] = replace(parse_policy(label, section, default), name=name)
             if "key" in section and "key_sha256" in section:
                 raise PolicyError(f"[{label}]: set key or key_sha256, not both")
             if "key" in section:

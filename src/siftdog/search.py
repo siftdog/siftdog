@@ -11,6 +11,7 @@ from .audit import AuditLog
 from .extract import Document, extract
 from .fetch import Fetcher, FetchError
 from .leaks import redact
+from .metering import Meter
 from .models import SearchRequest, SearchResult
 from .policy import UNRESTRICTED, Policy, RateLimiter
 from .providers import Hit, ProviderError, SearchProvider
@@ -50,6 +51,7 @@ class SearchService:
         self.answerer = answerer
         self.audit = audit
         self.limiter = RateLimiter()
+        self.meter: Meter | None = None
 
     async def search(
         self, req: SearchRequest, policy: Policy = UNRESTRICTED

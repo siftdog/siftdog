@@ -51,7 +51,7 @@ _sanitized: ContextVar[list[dict] | None] = ContextVar("siftdog_audit_sanitized"
 # Secrets and encoded data found in what the agent asked to send out (see leaks.py).
 _leaks: ContextVar[list[dict] | None] = ContextVar("siftdog_audit_leaks", default=None)
 
-REFUSED = {401, 403, 429}
+REFUSED = {401, 403, 429, 432}  # 432 is Tavily's status for a used-up plan; a meter's refusal
 
 
 def note_fetch(url: str, *, outcome: str, final_url: str | None = None, error: str | None = None):

@@ -19,6 +19,7 @@ from .audit import AuditLog
 from .config import Settings, get_settings
 from .fetch import Fetcher, public_only_transport
 from .mcp_server import build_mcp, transport_security
+from .metering import Meter
 from .models import (
     ApiRequest,
     CrawlRequest,
@@ -130,9 +131,11 @@ def create_app(
     settings: Settings | None = None,
     service: SearchService | None = None,
     policies: PolicySet | None = None,
+    meter: Meter | None = None,
 ) -> FastAPI:
     """Build the app. Tests inject `service` (with fake provider/fetcher) to stay offline;
-    `siftdog` passes the `policies` it already loaded to check the listen address."""
+    `siftdog` passes the `policies` it already loaded to check the listen address. `meter`, if
+    given, admits and counts every request (see metering.py)."""
     settings = settings or get_settings()
     # Loaded here so an invalid POLICY_FILE stops the server before it serves anything.
     if policies is None:
@@ -170,6 +173,8 @@ def create_app(
                 app.state.service = await stack.enter_async_context(service_context(settings))
                 # In the background: SearXNG may still be starting, and serving mustn't wait.
                 await stack.enter_async_context(running(check_search(app.state.service.provider)))
+            if meter is not None:
+                app.state.service.meter = meter
             keys_loaded()
             if policies.key_store:
                 await stack.enter_async_context(running(watch_keys()))
