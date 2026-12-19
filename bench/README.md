@@ -32,8 +32,8 @@ python bench/report.py bench/results/<timestamp>      # writes REPORT.md in that
 ```
 
 To include the freshness questions, add `--queries bench/queries.jsonl bench/queries-fresh.jsonl`.
-[`queries-docs.jsonl`](queries-docs.jsonl) has 40 more docs questions, written to test the Mojeek
-reranker: `split` says which half it was tuned on (`tune`) and which was held back (`test`).
+[`queries-docs.jsonl`](queries-docs.jsonl) has 40 more docs questions. When changing how results are
+ranked, tune on the half marked `tune` and judge by the half marked `test`.
 To benchmark one search backend, start Siftdog with only that one, so no fallback can answer for
 it, and note it in the report: `SEARCH_PROVIDERS=mojeek siftdog --port 8010`, then
 `--siftdog-url http://localhost:8010 --backend mojeek`.
