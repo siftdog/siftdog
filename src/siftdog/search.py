@@ -4,7 +4,6 @@
 import asyncio
 import logging
 from dataclasses import replace
-from urllib.parse import urlsplit
 
 from .answer import AnswerGenerator
 from .audit import AuditLog
@@ -13,7 +12,7 @@ from .fetch import Fetcher, FetchError
 from .leaks import redact
 from .metering import Meter
 from .models import SearchRequest, SearchResult
-from .policy import UNRESTRICTED, Policy, RateLimiter
+from .policy import UNRESTRICTED, Policy, RateLimiter, as_looked_up, domain_in, host_of
 from .providers import Hit, ProviderError, SearchProvider
 from .rank import best_chunks, bm25_scores, combine_scores
 from .sanitize import clean_text
@@ -22,8 +21,7 @@ log = logging.getLogger(__name__)
 
 
 def domain_matches(url: str, domains: list[str]) -> bool:
-    host = (urlsplit(url).hostname or "").lower()
-    return any(host == d or host.endswith("." + d) for d in (d.lower().strip() for d in domains))
+    return domain_in(host_of(url), [as_looked_up(d.lower().strip()) for d in domains])
 
 
 def resolve_time_range(req: SearchRequest) -> str | None:

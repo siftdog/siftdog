@@ -31,7 +31,7 @@ from .models import (
     SearchRequest,
     SearchResponse,
 )
-from .policy import UNRESTRICTED, Policy, domain_in
+from .policy import UNRESTRICTED, Policy, as_looked_up, domain_in, host_of
 from .providers import ProviderError
 from .search import SearchService
 
@@ -91,7 +91,9 @@ def scope_search(req: SearchRequest, policy: Policy) -> SearchRequest:
     include = req.include_domains
     if policy.allowed_domains:
         if include:
-            include = [d for d in include if domain_in(d.strip(), policy.allowed_domains)]
+            include = [
+                d for d in include if domain_in(as_looked_up(d.strip()), policy.allowed_domains)
+            ]
             if not include:
                 raise OperationError(
                     403, f"include_domains are outside the domains key '{policy.name}' may reach"
@@ -189,6 +191,8 @@ async def _extract(
     async def one(url: str) -> ExtractResult | FailedResult:
         if reason := await leak_refusal(policy, "url", url):
             return FailedResult(url=url, error=reason)
+        if not host_of(url):
+            return FailedResult(url=url, error="invalid URL: only absolute http(s) URLs work")
         if not policy.allows_url(url):
             return FailedResult(url=url, error=BLOCKED)
         try:
@@ -229,6 +233,8 @@ async def scope_traversal(
         start_url = normalize_start_url(req.url)
     except ValueError as e:  # urllib can't parse it, e.g. an unclosed IPv6 bracket
         raise OperationError(400, f"invalid url: {e}") from e
+    if not host_of(start_url):
+        raise OperationError(400, "invalid url: not an address that can be requested")
     if not policy.allows_url(start_url):
         raise OperationError(403, f"{req.url} is outside the domains key '{policy.name}' may reach")
     req.limit = min(req.limit, settings.crawl_max_limit, policy.max_crawl_pages or req.limit)
