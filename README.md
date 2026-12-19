@@ -110,9 +110,8 @@ docker exec siftdog siftdog keys create my-agent     # prints the agent's key, o
 ```
 
 The volume keeps the keys' hashes and the audit log's signing key for the next container. If you
-mount a folder instead, make it writable for user ID 10001, which the server runs as (until 0.5 it
-was root). The same goes for the folder of a log file (`AUDIT_LOG`): a server that can't write its
-log doesn't start.
+mount a folder instead, make it writable for user ID 10001, which the server runs as. The same goes
+for the folder of a log file (`AUDIT_LOG`): a server that can't write its log doesn't start.
 
 `/extract`, `/crawl` and `/map` work on their own. For `/search`, either point it at a SearXNG
 instance with the JSON format enabled (`-e SEARXNG_URL=http://your-searxng:8080`) or use a
@@ -297,20 +296,19 @@ Other self-hosted tools that fetch pages for agents:
 | | Siftdog | [Firecrawl](https://github.com/firecrawl/firecrawl) | [crw](https://github.com/fastcrw/crw) |
 |---|---|---|---|
 | License | MIT | AGPL-3.0 | AGPL-3.0 |
-| Self-hosted | Yes | Yes | Yes (also a managed API) |
 | Search source | SearXNG, or your Brave, Exa, Mojeek, Parallel or Tavily key | SearXNG if configured, else DuckDuckGo | SearXNG (bundled) |
 | Tavily-compatible API | Yes | No (own API) | No (Firecrawl-compatible) |
 | JavaScript rendering | No (static HTML) | Yes | Yes (Lightpanda, Chrome fallback) |
 | MCP server | Yes (HTTP and stdio) | Yes | Yes |
-| Language | Python | TypeScript | Rust |
 
 Measured results: [Siftdog vs Tavily search benchmark](https://siftdog.com/benchmark/)
 (reproducible with [`bench/`](bench/)).
 
-**When to pick something else:** if you'd rather not run infrastructure, call a hosted search
-API directly. If you need JavaScript-rendered pages or a scraping platform with more features,
-look at Firecrawl or crw. Siftdog is for teams that want their agents' web search and fetch on
-their own servers, under their own rules and logs, without being tied to one search provider.
+**When to pick something else:** if you need JavaScript-rendered pages or a scraping platform with
+more features, look at Firecrawl or crw. Siftdog is for teams that want their agents' web search
+and fetch under their own rules and logs, without being tied to one search provider. If you'd rather
+not run a server, our hosted version, [Siftdog Cloud](STEWARDSHIP.md#siftdog-cloud-coming-soon), is
+on the way.
 
 ### Where else you could put these controls
 
@@ -346,10 +344,10 @@ to the audit log, and hidden text is removed from fetched pages. Search comes fr
 your own Brave, Exa, Mojeek, Parallel or Tavily key. It serves a Tavily-compatible REST API and an MCP
 server.
 
-### How does Siftdog make money?
-It doesn't yet. The server is free under MIT and will stay so, with no limits and nothing moved to
-a paid version. Anything paid can only add to it, for organizations running agents at scale.
-[STEWARDSHIP.md](STEWARDSHIP.md) has the promise in full.
+### Is Siftdog free?
+Yes. The server is MIT licensed and always will be, with every protection included and no limits on
+agents, keys or requests. Prefer not to run it yourself? Siftdog Cloud, our paid hosted version, is
+on the way. [Our commitment](STEWARDSHIP.md) says what stays free.
 
 ### Our security team has questions. Where are the answers?
 In [docs/security-questions.md](docs/security-questions.md): what data it handles and stores, access,
@@ -409,8 +407,8 @@ loopback and link-local addresses, checked on every redirect and at connect time
 exact address used, which also stops DNS rebinding.
 
 ### Why does it say "refusing to listen ... without API keys"?
-Since 0.5, Siftdog fails closed: with no keys configured, anyone who could reach the port could
-use your server, so it only starts without keys on `127.0.0.1` (the default for `siftdog`) or
+Siftdog fails closed: with no keys configured, anyone who could reach the port could use your
+server, so it only starts without keys on `127.0.0.1` (the default for `siftdog`) or
 over stdio (`siftdog mcp`). Elsewhere, set `KEY_STORE` to a file path and make a key for each
 agent with `siftdog keys create <agent-name>`; clients send theirs as
 `Authorization: Bearer <key>`. With `KEY_STORE` set the server starts before any key exists and
@@ -447,7 +445,7 @@ docker compose up searxng -d    # uncomment its `ports:` in docker-compose.yml f
 
 ## API
 
-All endpoints take JSON `POST` bodies and a `Authorization: Bearer <key>` header (a legacy
+All endpoints take JSON `POST` bodies and an `Authorization: Bearer <key>` header (a legacy
 `api_key` body field is also accepted). With no keys configured, auth is off, which the server
 allows only on localhost (or with `ALLOW_NO_AUTH=true`).
 
@@ -642,10 +640,6 @@ nothing shows who wrote those.
   that have left the server, so ship the log somewhere the server's operator can't edit if
   that matters to you.
 
-The server's own log never contains queries or keys: a key appears only in the output of the
-`siftdog keys create` that made it, and Siftdog keeps only its SHA-256. The audit log has
-queries (unless `AUDIT_LOG_QUERIES=false`) and agent names, never keys.
-
 ## Hidden-content cleaning
 
 Hidden text is a common way to slip instructions to an agent (indirect prompt injection): a
@@ -696,15 +690,11 @@ Environment variables (see `.env.example`): `KEY_STORE`, `API_KEYS`, `ALLOW_NO_A
 example `search.example.com,search.example.com:*`. Requests addressed to any other host get
 `421`, which protects a local server from DNS-rebinding attacks by web pages.
 
-**Security:** without API keys, the server refuses to listen beyond localhost, or with
-`KEY_STORE` set starts and refuses every request until a key is made (`ALLOW_NO_AUTH=true`
-overrides both, for when a proxy in front authenticates every request).
-`/extract` and `/crawl` make the server fetch caller-supplied URLs. Requests to
-private, loopback and link-local addresses are blocked (including via redirects) unless
-`ALLOW_PRIVATE_NETWORKS=true`. The check runs at connect time against the exact address being
-connected to, so DNS rebinding can't get around it. Fetches of user URLs ignore
-`HTTP(S)_PROXY`, since a proxy would hide the destination address. As defense in depth for
-hostile multi-tenant deployments, also restrict egress at the network level.
+**Outbound requests:** private, loopback and link-local addresses are refused unless
+`ALLOW_PRIVATE_NETWORKS=true`
+([how it checks](#is-it-safe-to-expose-siftdog-on-a-public-server)). Fetches of user URLs ignore
+`HTTP(S)_PROXY`, since a proxy would hide the destination address. If callers you don't trust share
+a server, also restrict egress at the network level.
 
 ## License
 
