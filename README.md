@@ -348,8 +348,8 @@ server.
 
 ### How does Siftdog make money?
 It doesn't yet. The server is free under MIT and will stay so, with no limits and nothing moved to
-a paid version. Anything paid can only add to it, for organizations running agents at scale.
-[STEWARDSHIP.md](STEWARDSHIP.md) has the promise in full.
+a paid version. A paid hosted version, Siftdog Cloud, is being built, and features for
+organizations may follow. [STEWARDSHIP.md](STEWARDSHIP.md) says what stays free and what Cloud adds.
 
 ### Our security team has questions. Where are the answers?
 In [docs/security-questions.md](docs/security-questions.md): what data it handles and stores, access,
