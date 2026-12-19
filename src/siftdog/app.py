@@ -142,7 +142,9 @@ def create_app(
         policies = PolicySet.from_settings(settings)
 
     mcp = build_mcp(lambda: app.state.service, settings, policies)
-    mcp_http = mcp.streamable_http_app(transport_security=transport_security(settings))
+    mcp_http = mcp.streamable_http_app(
+        transport_security=transport_security(settings), stateless_http=settings.mcp_stateless
+    )
 
     def keys_loaded() -> None:
         if audit := current_audit():
@@ -186,7 +188,11 @@ def create_app(
         service = getattr(app.state, "service", None)
         return service.audit if service is not None else None
 
-    app.router.routes.append(Route("/mcp", RequireApiKey(mcp_http, policies, current_audit)))
+    # Without sessions there is nothing to send on the stream a GET opens, which would stay open
+    # for as long as the client does. MCP clients take the 405 to mean there isn't one.
+    methods = ["POST"] if settings.mcp_stateless else None
+    guarded_mcp = RequireApiKey(mcp_http, policies, current_audit)
+    app.router.routes.append(Route("/mcp", guarded_mcp, methods=methods))
 
     def svc(request: Request) -> SearchService:
         return request.app.state.service

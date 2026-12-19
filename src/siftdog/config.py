@@ -69,6 +69,10 @@ class Settings(BaseSettings):
     # "search.example.com,search.example.com:*". Others get 421 (DNS-rebinding protection).
     mcp_allowed_hosts: Annotated[list[str], NoDecode] = Field(default_factory=list)
 
+    # Keep no MCP sessions, so that each request can go to a different server. For several
+    # replicas without sticky sessions, and for serverless hosting.
+    mcp_stateless: bool = False
+
     @field_validator("api_keys", "mcp_allowed_hosts", "search_providers", mode="before")
     @classmethod
     def _split_keys(cls, value: str | list[str]) -> list[str]:
