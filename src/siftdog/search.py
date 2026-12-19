@@ -14,7 +14,7 @@ from .leaks import redact
 from .models import SearchRequest, SearchResult
 from .policy import UNRESTRICTED, Policy, RateLimiter
 from .providers import Hit, ProviderError, SearchProvider
-from .rank import best_chunks, bm25_scores, combine_scores, rerank
+from .rank import best_chunks, bm25_scores, combine_scores
 from .sanitize import clean_text
 
 log = logging.getLogger(__name__)
@@ -74,11 +74,7 @@ class SearchService:
                 hits = [h for h in hits if domain_matches(h.url, req.include_domains)]
             if req.exclude_domains:
                 hits = [h for h in hits if not domain_matches(h.url, req.exclude_domains)]
-            hits = [h for h in hits if policy.allows_url(h.url)]
-            if req.topic != "news" and any(h.rerank for h in hits):
-                order = rerank(req.query, [(h.url, f"{h.title}\n{h.snippet}") for h in hits])
-                hits = [hits[i] for i in order]
-            hits = hits[: req.max_results]
+            hits = [h for h in hits if policy.allows_url(h.url)][: req.max_results]
 
             results = await self._build_results(req, hits, policy)
         except BaseException:

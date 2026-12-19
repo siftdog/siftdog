@@ -473,7 +473,7 @@ work the same on every backend.
 | `searxng` (default) | none | Uses `SEARXNG_URL`. Public engines may rate-limit or CAPTCHA your IP. |
 | `brave` | `BRAVE_API_KEY` | Brave's own index. Domains restricted with `site:`. |
 | `exa` | `EXA_API_KEY` | Exa's own index; native domain, news and date filters. |
-| `mojeek` | `MOJEEK_API_KEY` | Mojeek's own index; native domain and date filters, no news search. Siftdog reranks its results to bring official documentation up. |
+| `mojeek` | `MOJEEK_API_KEY` | Mojeek's own index; native domain and date filters, no news search. |
 | `parallel` | `PARALLEL_API_KEY` | Parallel's own index; native domain and date filters. |
 | `tavily` | `TAVILY_API_KEY` | Hosted Tavily, e.g. as a fallback while you migrate. |
 

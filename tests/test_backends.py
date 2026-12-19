@@ -14,7 +14,6 @@ from fastapi.testclient import TestClient
 from siftdog.app import create_app, service_context
 from siftdog.config import Settings
 from siftdog.fetch import Fetcher
-from siftdog.models import SearchRequest
 from siftdog.providers import (
     BraveProvider,
     ExaProvider,
@@ -153,64 +152,16 @@ async def test_mojeek_maps_request_and_parses_results():
         exclude_domains=["spam.example"],
     )
     assert hits == [
-        Hit("Tokio", "https://tokio.rs/", "An async runtime", "2026-11-01T00:00:00+00:00", True),
-        Hit("Undated", "https://u.example/", "d", rerank=True),
+        Hit("Tokio", "https://tokio.rs/", "An async runtime", "2026-11-01T00:00:00+00:00"),
+        Hit("Undated", "https://u.example/", "d"),
     ]
     assert len(seen) == 1
     params = seen[0].url.params
     assert seen[0].method == "GET" and seen[0].url.host == "api.mojeek.com"
     assert params["api_key"] == KEY and params["fmt"] == "json"
-    assert params["q"] == "rust async runtimes" and params["s"] == "1"
-    assert params["t"] == "40"  # the most one request can return, for search.py to rerank
+    assert params["q"] == "rust async runtimes" and params["s"] == "1" and params["t"] == "5"
     assert params["since"] == "month"
     assert params["fi"] == ".tokio.rs,.docs.rs" and params["fe"] == ".spam.example"
-
-
-async def test_mojeek_returns_the_whole_page_from_one_request():
-    urls = [f"https://x.example/{i}" for i in range(40)]
-    client, seen = recording(reply(body=mojeek([{"title": "t", "url": u} for u in urls], 900)))
-    hits = await run(MojeekProvider(client, KEY), max_results=10)
-    assert [h.url for h in hits] == urls and len(seen) == 1
-
-
-async def test_mojeek_small_plan_is_not_paged_just_to_rerank():
-    page = [{"title": "t", "url": f"https://x.example/{i}"} for i in range(10)]
-    client, seen = recording(reply(body=mojeek(page, 900)))
-    assert len(await run(MojeekProvider(client, KEY), max_results=10)) == 10
-    assert len(seen) == 1  # each further page is another paid request
-
-
-OFFICIAL = "https://docs.tokio.rs/tutorial"
-
-
-async def top_three(flag: bool, **request) -> list[str]:
-    """What /search returns for 20 hits, the official docs ranked last, from one backend."""
-
-    class Backend:
-        async def search(self, query, **kwargs):
-            urls = [f"https://blog{i}.example/tokio" for i in range(19)] + [OFFICIAL]
-            return [Hit("tokio tasks", u, "tokio spawn tasks", rerank=flag) for u in urls]
-
-    settings = Settings(allow_private_networks=True, _env_file=None)
-    fetcher = Fetcher(httpx.AsyncClient(transport=mock_transport()), settings)
-    service = SearchService(FallbackProvider([Backend()]), fetcher, None)
-    results, _ = await service.search(SearchRequest(query="tokio tasks", max_results=3, **request))
-    return [r.url for r in results]
-
-
-async def test_search_reranks_hits_that_ask_for_it_through_a_fallback_chain():
-    assert (await top_three(True))[0] == OFFICIAL
-
-
-async def test_search_keeps_other_backends_and_news_in_their_own_order():
-    first = [f"https://blog{i}.example/tokio" for i in range(3)]
-    assert await top_three(False) == first
-    assert await top_three(True, topic="news") == first
-
-
-async def test_reranking_never_brings_back_an_excluded_domain():
-    got = await top_three(True, exclude_domains=["tokio.rs"])
-    assert len(got) == 3 and OFFICIAL not in got
 
 
 async def test_mojeek_week_becomes_a_date():
