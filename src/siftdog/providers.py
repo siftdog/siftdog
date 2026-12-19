@@ -1,7 +1,7 @@
 """Web search backends. A provider only returns raw hits (title/url/snippet); ranking,
 content extraction and answers happen in search.py so every backend gets them for free.
 
-SearXNG needs no key. Brave, Exa, Parallel and Tavily use the operator's own API keys.
+SearXNG needs no key. Brave, Exa, Mojeek, Parallel and Tavily use the operator's own API keys.
 `SEARCH_PROVIDERS` lists the backends in order; `FallbackProvider` moves to the next one when a
 backend fails or finds nothing. Queries and API keys are never logged."""
 
@@ -343,6 +343,115 @@ class ExaProvider:
         return []
 
 
+class MojeekProvider:
+    """Mojeek Web Search API (own index). Docs: docs.mojeek.com.
+
+    Mojeek has no news search, so `topic="news"` is an ordinary search (with the caller's
+    time_range). The key travels in the query string; httpx's request log stays off for that."""
+
+    name = "mojeek"
+    URL = "https://api.mojeek.com/search"
+    _PAGE = 40  # the Business plan's maximum; smaller plans return fewer, so we page by count
+    _MAX_DOMAINS = 25  # per `fi` / `fe` list
+
+    def __init__(self, client: httpx.AsyncClient, api_key: str):
+        self._client = client
+        self._api_key = api_key
+
+    async def search(
+        self,
+        query: str,
+        *,
+        topic: str,
+        time_range: str | None,
+        max_results: int,
+        include_domains: Sequence[str] = (),
+        exclude_domains: Sequence[str] = (),
+    ) -> list[Hit]:
+        params: dict[str, Any] = {
+            "api_key": self._api_key,
+            "q": query,
+            "fmt": "json",
+            "t": min(max_results, self._PAGE),
+            "tlen": 127,  # the maximum title and snippet lengths; the defaults are 56 and 160
+            "dlen": 511,
+        }
+        time_range = normalize_time_range(time_range)
+        if time_range == "week" and (start := since(time_range)):  # no keyword for a week
+            params["since"] = start.strftime("%Y%m%d")
+        elif time_range:
+            params["since"] = time_range
+        if include_domains:
+            params["fi"] = self._domains(include_domains)
+        if exclude_domains:
+            params["fe"] = self._domains(exclude_domains)
+        hits: list[Hit] = []
+        seen: set[str] = set()
+        position = 1  # `s`: 1-based position of the first result wanted
+        for _ in range(4):  # 40 results, the most search.py asks for, at 10 a page
+            data = await request_json(
+                self._client, "Mojeek", "GET", self.URL, params={**params, "s": position}
+            )
+            response = self._checked(data)
+            results = response.get("results") or []
+            for r in results:
+                url = r.get("url")
+                if url and url not in seen:
+                    seen.add(url)
+                    hits.append(
+                        Hit(
+                            title=r.get("title") or "",
+                            url=url,
+                            snippet=r.get("desc") or "",
+                            published_date=_iso_date(r.get("pdate")),
+                        )
+                    )
+            position += len(results)
+            total = (response.get("head") or {}).get("results") or 0
+            if not results or len(hits) >= max_results or position > total:
+                break
+        return hits[:max_results]
+
+    @classmethod
+    def _domains(cls, domains: Sequence[str]) -> str:
+        """A leading dot covers subdomains. search.py filters every hit by domain again, so
+        domains over Mojeek's limit cost results, never let a wrong one through."""
+        if len(domains) > cls._MAX_DOMAINS:
+            log.warning("Mojeek takes %d domains per list; ignoring the rest", cls._MAX_DOMAINS)
+        return ",".join(f".{d.strip().lstrip('.')}" for d in domains[: cls._MAX_DOMAINS])
+
+    @staticmethod
+    def _checked(data: Any) -> dict:
+        """The `response` object, or a ProviderError: Mojeek reports errors with HTTP 200, no
+        results and a status other than "OK". The status text isn't repeated because nothing
+        documents that it never quotes the query."""
+        response = data.get("response") if isinstance(data, dict) else None
+        if not isinstance(response, dict):
+            raise ProviderError("Mojeek returned an unexpected response")
+        status = str(response.get("status") or "").lower()
+        if status == "ok":
+            return response
+        if "balance" in status:  # also starts with "Access Denied", but the key is fine
+            raise ProviderError("Mojeek account is out of credit")
+        if "access denied" in status or "invalid key" in status:
+            raise ProviderError("Mojeek rejected the API key")
+        if "limit" in status:
+            raise ProviderError("Mojeek rate limit or quota exceeded")
+        raise ProviderError("Mojeek returned an error status")
+
+    async def images(self, query: str, *, max_results: int) -> list[str]:
+        return []
+
+
+def _iso_date(timestamp: Any) -> str | None:
+    """Unix seconds (number or string) as ISO 8601; None when missing, zero or malformed."""
+    try:
+        seconds = int(timestamp)
+        return datetime.fromtimestamp(seconds, UTC).isoformat() if seconds > 0 else None
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
 class ParallelProvider:
     """Parallel Search API (own index). Docs: docs.parallel.ai."""
 
@@ -490,6 +599,7 @@ def _name(provider: SearchProvider) -> str:
 KEYED_PROVIDERS = {
     "brave": BraveProvider,
     "exa": ExaProvider,
+    "mojeek": MojeekProvider,
     "parallel": ParallelProvider,
     "tavily": TavilyProvider,
 }

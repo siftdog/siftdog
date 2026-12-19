@@ -64,6 +64,9 @@ async def running(coro: Coroutine[Any, Any, None]) -> AsyncIterator[None]:
 async def service_context(settings: Settings) -> AsyncIterator[SearchService]:
     """The production SearchService, with its HTTP clients open for the context's lifetime.
     Used by the API server's lifespan and by `siftdog mcp` (stdio)."""
+    # httpx logs every request's URL at INFO: the search query, and Mojeek's API key. The MCP SDK
+    # turns INFO on, so this can't be left to the `siftdog` command: others run create_app too.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     # User-supplied URLs get their own client whose transport refuses non-public
     # addresses at connect time; SearXNG is often on a private network, so it can't share.
     fetch_transport = None if settings.allow_private_networks else public_only_transport()

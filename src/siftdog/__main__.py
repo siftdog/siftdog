@@ -102,8 +102,8 @@ def run_mcp_stdio(settings: Settings, policies: PolicySet) -> None:
 
 def configure_logging() -> None:
     """INFO to stderr, which matters for `mcp`: stdout carries the protocol. httpx logs every
-    request URL at INFO, and Brave and SearXNG take the query in the URL, so httpx stays at
-    WARNING: queries are never logged."""
+    request URL at INFO, and Brave, Mojeek and SearXNG take the query in the URL (Mojeek
+    the API key too), so httpx stays at WARNING: queries and keys are never logged."""
     logging.basicConfig(level=logging.INFO)
     logging.getLogger("httpx").setLevel(logging.WARNING)
 

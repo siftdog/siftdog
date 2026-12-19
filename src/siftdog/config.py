@@ -36,12 +36,13 @@ class Settings(BaseSettings):
     # unsigned. The Docker image sets it to /data/audit-signing-key.pem; see signing.py.
     audit_signing_key: str = ""
 
-    # Search backends in fallback order: searxng (no key), brave, exa, parallel, tavily.
-    # Keyed backends use the operator's own API key below.
+    # Search backends in fallback order: searxng (no key), brave, exa, mojeek, parallel,
+    # tavily. Keyed backends use the operator's own API key below.
     search_providers: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["searxng"])
     searxng_url: str = "http://localhost:8080"
     brave_api_key: str = ""
     exa_api_key: str = ""
+    mojeek_api_key: str = ""
     parallel_api_key: str = ""
     tavily_api_key: str = ""
 
@@ -99,6 +100,7 @@ class Settings(BaseSettings):
         return {
             "brave": self.brave_api_key,
             "exa": self.exa_api_key,
+            "mojeek": self.mojeek_api_key,
             "parallel": self.parallel_api_key,
             "tavily": self.tavily_api_key,
         }

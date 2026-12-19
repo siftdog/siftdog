@@ -32,7 +32,7 @@
         },
         {
           "name": "SEARCH_PROVIDERS",
-          "description": "Search backends in fallback order, e.g. brave,searxng. Any of searxng (default), brave, exa, parallel, tavily.",
+          "description": "Search backends in fallback order, e.g. brave,searxng. Any of searxng (default), brave, exa, mojeek, parallel, tavily.",
           "isRequired": false
         },
         {
@@ -44,6 +44,12 @@
         {
           "name": "EXA_API_KEY",
           "description": "Exa API key, for the exa provider.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "MOJEEK_API_KEY",
+          "description": "Mojeek Web Search API key, for the mojeek provider.",
           "isRequired": false,
           "isSecret": true
         },

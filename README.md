@@ -48,7 +48,7 @@ and what it doesn't.
 - **Leak checks**: a credential in a query or URL is refused before anything is sent, even when it's encoded. [More](#leak-checks)
 - **Audit log**, on by default: one JSON line per search, extract, crawl and map, from REST and MCP, with the key's name, every page fetched, a SHA-256 of the text returned for each page, and refusals. With a signing key, which the Docker setup makes for you, edits and deletions show. [More](#audit-log)
 - **Hidden-content cleaning**: drops hidden elements and invisible Unicode from page text, and flags instruction-like phrases. [More](#hidden-content-cleaning)
-- **Five search providers**: SearXNG (no key), Brave, Exa, Parallel or Tavily, in a fallback chain. [More](#search-providers)
+- **Six search providers**: SearXNG (no key), Brave, Exa, Mojeek, Parallel or Tavily, in a fallback chain. [More](#search-providers)
 - **Extraction** of clean markdown or text with [trafilatura](https://github.com/adbar/trafilatura); **ranking** with BM25 blended with the engine's order; `advanced` depth returns each page's most relevant chunks
 - **Crawling and site maps** with depth, breadth, limit and path/domain filters
 - **Answers** (`include_answer`) written by Claude from the retrieved results, optional
@@ -298,7 +298,7 @@ Other self-hosted tools that fetch pages for agents:
 |---|---|---|---|
 | License | MIT | AGPL-3.0 | AGPL-3.0 |
 | Self-hosted | Yes | Yes | Yes (also a managed API) |
-| Search source | SearXNG, or your Brave, Exa, Parallel or Tavily key | SearXNG if configured, else DuckDuckGo | SearXNG (bundled) |
+| Search source | SearXNG, or your Brave, Exa, Mojeek, Parallel or Tavily key | SearXNG if configured, else DuckDuckGo | SearXNG (bundled) |
 | Tavily-compatible API | Yes | No (own API) | No (Firecrawl-compatible) |
 | JavaScript rendering | No (static HTML) | Yes | Yes (Lightpanda, Chrome fallback) |
 | MCP server | Yes (HTTP and stdio) | Yes | Yes |
@@ -343,7 +343,7 @@ A self-hosted server that gives AI agents web access under your rules, with a si
 of every page. Agents get web search, page extraction, crawling and site maps behind API keys
 you issue. Each key has its own policy (domains, endpoints, rate limits), every operation goes
 to the audit log, and hidden text is removed from fetched pages. Search comes from SearXNG or
-your own Brave, Exa, Parallel or Tavily key. It serves a Tavily-compatible REST API and an MCP
+your own Brave, Exa, Mojeek, Parallel or Tavily key. It serves a Tavily-compatible REST API and an MCP
 server.
 
 ### How does Siftdog make money?
@@ -380,7 +380,7 @@ differences: relevance scores come from BM25 rather than a neural reranker, `ins
 ### Do I need a search API key?
 No. By default search results come from SearXNG, which queries public search engines. If you
 want a licensed index instead, or a fallback when public engines block your IP, add your own
-key for Brave, Exa, Parallel or Tavily (see [Search providers](#search-providers)). The other
+key for Brave, Exa, Mojeek, Parallel or Tavily (see [Search providers](#search-providers)). The other
 optional key is `ANTHROPIC_API_KEY`, used when a request sets `include_answer`.
 
 ### Does Siftdog have an MCP server?
@@ -473,6 +473,7 @@ work the same on every backend.
 | `searxng` (default) | none | Uses `SEARXNG_URL`. Public engines may rate-limit or CAPTCHA your IP. |
 | `brave` | `BRAVE_API_KEY` | Brave's own index. Domains restricted with `site:`. |
 | `exa` | `EXA_API_KEY` | Exa's own index; native domain, news and date filters. |
+| `mojeek` | `MOJEEK_API_KEY` | Mojeek's own index; native domain and date filters, no news search. |
 | `parallel` | `PARALLEL_API_KEY` | Parallel's own index; native domain and date filters. |
 | `tavily` | `TAVILY_API_KEY` | Hosted Tavily, e.g. as a fallback while you migrate. |
 
@@ -686,7 +687,8 @@ still treat fetched text as untrusted data, not instructions.
 
 Environment variables (see `.env.example`): `KEY_STORE`, `API_KEYS`, `ALLOW_NO_AUTH`,
 `POLICY_FILE`, `POLICY`, `AUDIT_LOG`, `AUDIT_LOG_QUERIES`, `AUDIT_SIGNING_KEY`,
-`SEARCH_PROVIDERS`, `SEARXNG_URL`, `BRAVE_API_KEY`, `EXA_API_KEY`, `PARALLEL_API_KEY`, `TAVILY_API_KEY`, `SANITIZE_CONTENT`, `ANSWER_ENABLED`,
+`SEARCH_PROVIDERS`, `SEARXNG_URL`, `BRAVE_API_KEY`, `EXA_API_KEY`, `MOJEEK_API_KEY`,
+`PARALLEL_API_KEY`, `TAVILY_API_KEY`, `SANITIZE_CONTENT`, `ANSWER_ENABLED`,
 `ANSWER_MODEL`, `ANSWER_EFFORT`, `FETCH_TIMEOUT`, `FETCH_CONCURRENCY`, `FETCH_MAX_BYTES`,
 `ALLOW_PRIVATE_NETWORKS`, `CRAWL_MAX_LIMIT`, `MCP_ALLOWED_HOSTS`.
 

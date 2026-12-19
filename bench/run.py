@@ -24,8 +24,9 @@ from tavily import TavilyClient
 HERE = Path(__file__).parent
 
 
-def load_queries(path: Path) -> list[dict]:
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+def load_queries(paths: list[Path]) -> list[dict]:
+    lines = [line for path in paths for line in path.read_text().splitlines()]
+    return [json.loads(line) for line in lines if line.strip()]
 
 
 def clients(services: list[str], siftdog_url: str, siftdog_key: str) -> dict[str, TavilyClient]:
@@ -76,7 +77,8 @@ def main() -> None:
     parser.add_argument("--services", nargs="+", default=["siftdog", "tavily"])
     parser.add_argument("--depths", nargs="+", default=["basic", "advanced"])
     parser.add_argument("--max-results", type=int, default=5)
-    parser.add_argument("--queries", type=Path, default=HERE / "queries.jsonl")
+    parser.add_argument("--queries", type=Path, nargs="+", default=[HERE / "queries.jsonl"])
+    parser.add_argument("--backend", help="Siftdog's SEARCH_PROVIDERS, noted in the report")
     parser.add_argument("--siftdog-url", default="http://localhost:8000")
     parser.add_argument("--siftdog-key", default=os.environ.get("SIFTDOG_API_KEY", "none"))
     parser.add_argument("--delay", type=float, default=1.0, help="seconds between requests")
@@ -87,6 +89,8 @@ def main() -> None:
     services = clients(args.services, args.siftdog_url, args.siftdog_key)
     out_dir = HERE / "results" / datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     out_dir.mkdir(parents=True)
+    # The report scores against the queries as they were run, not as the files are later.
+    (out_dir / "queries.jsonl").write_text("".join(json.dumps(q) + "\n" for q in queries))
     (out_dir / "meta.json").write_text(
         json.dumps(
             {
@@ -96,6 +100,7 @@ def main() -> None:
                 "max_results": args.max_results,
                 "queries": len(queries),
                 "siftdog_url": args.siftdog_url,
+                "siftdog_backend": args.backend,
             },
             indent=2,
         )

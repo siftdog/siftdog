@@ -8,6 +8,8 @@ Metrics (per service and search depth):
 - answer found: factual queries whose known answer appears in the returned content,
   anywhere in the results and within the top 3
 - docs hit: docs queries whose official documentation site is among the returned results
+- fresh found: the same check for queries about events of the last few weeks
+- news dated: results of past-week news queries whose published date is in that week
 - overlap: how many URLs and domains the two services have in common per query (Jaccard)
 - cost: Tavily credits (basic 1, advanced 2 per search) at pay-as-you-go $0.008 per credit
 
@@ -18,6 +20,8 @@ import json
 import statistics
 import sys
 from collections import defaultdict
+from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -57,10 +61,21 @@ def docs_hit(expected: str, results: list[dict]) -> bool:
                for r in results)  # fmt: skip
 
 
+def parse_date(value: str | None) -> datetime | None:
+    """ISO 8601 (Siftdog) or RFC 2822 (Tavily news) as an aware datetime."""
+    for parse in (datetime.fromisoformat, parsedate_to_datetime):
+        try:
+            parsed = parse(value or "")
+        except (TypeError, ValueError):
+            continue
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    return None
+
+
 def main(run_dir: Path) -> None:
-    queries = {
-        q["id"]: q for q in map(json.loads, (HERE / "queries.jsonl").read_text().splitlines()) if q
-    }
+    ran = run_dir / "queries.jsonl"  # runs before Dec 18 2026 didn't save their queries
+    source = ran if ran.exists() else HERE / "queries.jsonl"
+    queries = {q["id"]: q for q in map(json.loads, source.read_text().splitlines()) if q}
     meta = json.loads((run_dir / "meta.json").read_text())
     rows = [json.loads(line) for line in (run_dir / "raw.jsonl").read_text().splitlines()]
     by = defaultdict(dict)  # (depth, id) -> service -> row
@@ -70,19 +85,23 @@ def main(run_dir: Path) -> None:
     # Only the queries that were actually run (run.py --limit runs a subset).
     queries = {qid: q for qid, q in queries.items() if any(r["id"] == qid for r in rows)}
     services, depths = meta["services"], meta["depths"]
+    backend = meta.get("siftdog_backend")
+    week_start = datetime.fromisoformat(meta["started_utc"]) - timedelta(days=8)
     out = [
         "# Siftdog vs Tavily: search benchmark",
         "",
         f"Run {meta['started_utc']} · {meta['queries']} queries · max_results "
         f"{meta['max_results']} · same `tavily-python` client for both, only the base URL "
-        "differs · queries alternate which service goes first.",
+        "differs · queries alternate which service goes first."
+        + (f" Siftdog's search backend: {meta['siftdog_backend']}." if backend else ""),
         "",
     ]
 
     summary_header = (
         "| Metric | " + " | ".join(f"{s} ({d})" for d in depths for s in services) + " |"
     )
-    lines = {k: [] for k in ["lat50", "lat95", "err", "fact", "fact3", "docs", "count", "cost"]}
+    metrics = "lat50 lat95 err fact fact3 docs fresh news count cost".split()
+    lines = {k: [] for k in metrics}
     per_query = []
     for depth in depths:
         for s in services:
@@ -104,6 +123,17 @@ def main(run_dir: Path) -> None:
             lines["docs"].append(
                 f"{sum(docs_hit(q['expect_domain'], r['results']) for q, r in docs)} / {n_docs}"
             )
+            fresh = [r for r in rs if queries[r["id"]]["kind"] == "fresh"]
+            n_fresh = sum(found(queries[r["id"]]["expect"], r["results"]) for r in fresh)
+            lines["fresh"].append(f"{n_fresh} / {len(fresh)}" if fresh else "—")
+            news = [
+                parse_date(x["published_date"])
+                for r in ok
+                if queries[r["id"]].get("time_range") == "week"
+                for x in r["results"]
+            ]
+            in_week = sum(d is not None and d >= week_start for d in news)
+            lines["news"].append(f"{in_week} / {len(news)} ({news.count(None)} undated)")
             lines["count"].append(
                 f"{statistics.mean(len(r['results']) for r in ok):.1f}" if ok else "—"
             )
@@ -120,6 +150,8 @@ def main(run_dir: Path) -> None:
         "fact": "Factual: answer in results",
         "fact3": "Factual: answer in top 3",
         "docs": "Docs: official site in results",
+        "fresh": "Fresh: recent event's answer in results",
+        "news": "News: results dated in the past week",
         "count": "Avg. results returned",
         "cost": "Cost per 1,000 searches",
     }
@@ -164,7 +196,7 @@ def main(run_dir: Path) -> None:
                     cells.append("—")
                 elif r["error"]:
                     cells.append("error")
-                elif q["kind"] == "factual":
+                elif q["kind"] in ("factual", "fresh"):
                     cells.append(("✓" if found(q["expect"], r["results"]) else "✗")
                                  + f" {r['latency_s']:.1f}s")  # fmt: skip
                 elif q["kind"] == "docs":

@@ -1,0 +1,10 @@
+{"id": "r01", "kind": "fresh", "query": "Who is acquiring Rhythm Pharmaceuticals?", "expect": ["AstraZeneca"], "event_date": "2026-12-14"}
+{"id": "r02", "kind": "fresh", "query": "Who is acquiring Clement Therapeutics?", "expect": ["GSK", "GlaxoSmithKline"], "event_date": "2026-12-16"}
+{"id": "r03", "kind": "fresh", "query": "Which company is buying a majority stake in Theon International?", "expect": ["Safran"], "event_date": "2026-12-03"}
+{"id": "r04", "kind": "fresh", "query": "Who is acquiring Halia Therapeutics?", "expect": ["Bristol Myers", "Bristol-Myers"], "event_date": "2026-12-10"}
+{"id": "r05", "kind": "fresh", "query": "Vite vulnerability added to CISA known exploited vulnerabilities catalog December 2026", "expect": ["CVE-2026-140097"], "event_date": "2026-12-11"}
+{"id": "r06", "kind": "fresh", "query": "VMware vCenter vulnerability added to CISA known exploited vulnerabilities catalog December 2026", "expect": ["CVE-2026-123903"], "event_date": "2026-12-15"}
+{"id": "r07", "kind": "fresh", "query": "Claris FileMaker Server vulnerability exploited CISA December 2026", "expect": ["CVE-2026-86934"], "event_date": "2026-12-16"}
+{"id": "r08", "kind": "fresh", "query": "National Board of Review 2026 best film", "expect": ["Project Hail Mary"], "event_date": "2026-12-02"}
+{"id": "r09", "kind": "fresh", "query": "Who won the 2026 Jim Thorpe Award?", "expect": ["Jelani McDonald"], "event_date": "2026-12-11"}
+{"id": "r10", "kind": "fresh", "query": "Center for Fiction First Novel Prize 2026 winner", "expect": ["Thompson-Spires"], "event_date": "2026-12-09"}

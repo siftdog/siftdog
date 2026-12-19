@@ -12,7 +12,11 @@ by anyone.
   - 25 **factual** questions with a known answer: is the answer in the returned content, and
     in the top 3?
   - 10 **docs** questions with an official documentation site: is that site among the results?
-  - 5 **news** and 5 **open-ended** queries: result counts and overlap only
+  - 5 **news** and 5 **open-ended** queries: result counts and overlap; for news, also how many
+    results are dated in the past week
+- **Freshness, optional:** 10 questions in [`queries-fresh.jsonl`](queries-fresh.jsonl) about
+  events of early December 2026, scored like the factual ones. They go stale: replace them with
+  recent events, and avoid any whose answer an older page could contain.
 - **Also measured:** client-side latency (median, 95th percentile), errors, URL and domain
   overlap between the two services (Jaccard), and Tavily's cost (1 credit per basic search, 2
   per advanced, at the pay-as-you-go price).
@@ -27,6 +31,13 @@ SIFTDOG_API_KEY=$KEY TAVILY_API_KEY=tvly-... python bench/run.py --delay 6
 python bench/report.py bench/results/<timestamp>      # writes REPORT.md in that directory
 ```
 
+To include the freshness questions, add `--queries bench/queries.jsonl bench/queries-fresh.jsonl`.
+[`queries-docs.jsonl`](queries-docs.jsonl) has 40 more docs questions. When changing how results are
+ranked, tune on the half marked `tune` and judge by the half marked `test`.
+To benchmark one search backend, start Siftdog with only that one, so no fallback can answer for
+it, and note it in the report: `SEARCH_PROVIDERS=mojeek siftdog --port 8010`, then
+`--siftdog-url http://localhost:8010 --backend mojeek`.
+
 `--services siftdog` runs without a Tavily key; `--limit N` runs the first N queries. A full
 run makes 180 requests and uses about 135 Tavily credits (the free plan has 1,000 a month).
 
@@ -35,6 +46,8 @@ content, so only aggregate numbers are published.
 
 ## Caveats
 
+- **Storage terms.** Some search APIs limit how long results may be kept. Mojeek plans without
+  storage rights (Startup) allow one hour: write the report, then delete `raw.jsonl`.
 - **Pace the run.** SearXNG's upstream engines rate-limit or CAPTCHA an IP that searches a lot.
   A burst of about 70 searches in 2.5 minutes got every default engine blocked, and Google
   CAPTCHA'd a home IP even at one Siftdog search every ~15 seconds. Keep `--delay` at 6 or

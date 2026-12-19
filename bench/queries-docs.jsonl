@@ -1,0 +1,40 @@
+{"id": "e01", "kind": "docs", "query": "nginx proxy_pass trailing slash", "expect_domain": "nginx.org", "split": "tune"}
+{"id": "e02", "kind": "docs", "query": "redis expire command ttl", "expect_domain": "redis.io", "split": "test"}
+{"id": "e03", "kind": "docs", "query": "terraform for_each vs count", "expect_domain": "developer.hashicorp.com", "split": "tune"}
+{"id": "e04", "kind": "docs", "query": "django select_related vs prefetch_related", "expect_domain": "docs.djangoproject.com", "split": "test"}
+{"id": "e05", "kind": "docs", "query": "sqlalchemy session commit vs flush", "expect_domain": "docs.sqlalchemy.org", "split": "tune"}
+{"id": "e06", "kind": "docs", "query": "go context withtimeout example", "expect_domain": "go.dev", "split": "test"}
+{"id": "e07", "kind": "docs", "query": "vue watch vs watchEffect", "expect_domain": "vuejs.org", "split": "tune"}
+{"id": "e08", "kind": "docs", "query": "svelte runes state derived", "expect_domain": "svelte.dev", "split": "test"}
+{"id": "e09", "kind": "docs", "query": "next.js generateStaticParams", "expect_domain": "nextjs.org", "split": "tune"}
+{"id": "e10", "kind": "docs", "query": "tailwind css dark mode class", "expect_domain": "tailwindcss.com", "split": "test"}
+{"id": "e11", "kind": "docs", "query": "pandas merge vs join", "expect_domain": "pandas.pydata.org", "split": "tune"}
+{"id": "e12", "kind": "docs", "query": "numpy broadcasting rules", "expect_domain": "numpy.org", "split": "test"}
+{"id": "e13", "kind": "docs", "query": "pytest parametrize fixtures", "expect_domain": "docs.pytest.org", "split": "tune"}
+{"id": "e14", "kind": "docs", "query": "sqlite upsert on conflict", "expect_domain": "sqlite.org", "split": "test"}
+{"id": "e15", "kind": "docs", "query": "mongodb aggregation lookup pipeline", "expect_domain": "mongodb.com", "split": "tune"}
+{"id": "e16", "kind": "docs", "query": "github actions matrix strategy", "expect_domain": "docs.github.com", "split": "test"}
+{"id": "e17", "kind": "docs", "query": "aws lambda provisioned concurrency", "expect_domain": "docs.aws.amazon.com", "split": "tune"}
+{"id": "e18", "kind": "docs", "query": "css container queries", "expect_domain": "developer.mozilla.org", "split": "test"}
+{"id": "e19", "kind": "docs", "query": "node.js stream pipeline error handling", "expect_domain": "nodejs.org", "split": "tune"}
+{"id": "e20", "kind": "docs", "query": "express error handling middleware", "expect_domain": "expressjs.com", "split": "test"}
+{"id": "e21", "kind": "docs", "query": "prisma interactive transactions", "expect_domain": "prisma.io", "split": "tune"}
+{"id": "e22", "kind": "docs", "query": "ansible when conditional loop", "expect_domain": "docs.ansible.com", "split": "test"}
+{"id": "e23", "kind": "docs", "query": "helm chart override values", "expect_domain": "helm.sh", "split": "tune"}
+{"id": "e24", "kind": "docs", "query": "prometheus histogram_quantile", "expect_domain": "prometheus.io", "split": "test"}
+{"id": "e25", "kind": "docs", "query": "grafana provisioning dashboards yaml", "expect_domain": "grafana.com", "split": "tune"}
+{"id": "e26", "kind": "docs", "query": "elasticsearch bool query filter vs must", "expect_domain": "elastic.co", "split": "test"}
+{"id": "e27", "kind": "docs", "query": "kafka consumer group rebalance", "expect_domain": "kafka.apache.org", "split": "tune"}
+{"id": "e28", "kind": "docs", "query": "spring boot profiles application properties", "expect_domain": "spring.io", "split": "test"}
+{"id": "e29", "kind": "docs", "query": "java optional orElse vs orElseGet", "expect_domain": "docs.oracle.com", "split": "tune"}
+{"id": "e30", "kind": "docs", "query": "swift async let structured concurrency", "expect_domain": "swift.org", "split": "test"}
+{"id": "e31", "kind": "docs", "query": "kotlin coroutines launch vs async", "expect_domain": "kotlinlang.org", "split": "tune"}
+{"id": "e32", "kind": "docs", "query": "rails has_many through association", "expect_domain": "rubyonrails.org", "split": "test"}
+{"id": "e33", "kind": "docs", "query": "laravel eloquent eager loading", "expect_domain": "laravel.com", "split": "tune"}
+{"id": "e34", "kind": "docs", "query": "php array_map preserve keys", "expect_domain": "php.net", "split": "test"}
+{"id": "e35", "kind": "docs", "query": "pytorch dataloader num_workers", "expect_domain": "pytorch.org", "split": "tune"}
+{"id": "e36", "kind": "docs", "query": "scikit-learn train_test_split stratify", "expect_domain": "scikit-learn.org", "split": "test"}
+{"id": "e37", "kind": "docs", "query": "vite env variables import.meta.env", "expect_domain": "vite.dev", "split": "tune"}
+{"id": "e38", "kind": "docs", "query": "eslint flat config ignores", "expect_domain": "eslint.org", "split": "test"}
+{"id": "e39", "kind": "docs", "query": "cargo workspace dependencies inheritance", "expect_domain": "doc.rust-lang.org", "split": "tune"}
+{"id": "e40", "kind": "docs", "query": "pydantic field validator", "expect_domain": "docs.pydantic.dev", "split": "test"}
