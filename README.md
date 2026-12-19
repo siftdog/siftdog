@@ -690,11 +690,15 @@ Environment variables (see `.env.example`): `KEY_STORE`, `API_KEYS`, `ALLOW_NO_A
 `SEARCH_PROVIDERS`, `SEARXNG_URL`, `BRAVE_API_KEY`, `EXA_API_KEY`, `MOJEEK_API_KEY`,
 `PARALLEL_API_KEY`, `TAVILY_API_KEY`, `SANITIZE_CONTENT`, `ANSWER_ENABLED`,
 `ANSWER_MODEL`, `ANSWER_EFFORT`, `FETCH_TIMEOUT`, `FETCH_CONCURRENCY`, `FETCH_MAX_BYTES`,
-`ALLOW_PRIVATE_NETWORKS`, `CRAWL_MAX_LIMIT`, `MCP_ALLOWED_HOSTS`.
+`ALLOW_PRIVATE_NETWORKS`, `CRAWL_MAX_LIMIT`, `MCP_ALLOWED_HOSTS`, `MCP_STATELESS`.
 
 `MCP_ALLOWED_HOSTS` lists the hostnames the `/mcp` endpoint answers besides `localhost`, for
 example `search.example.com,search.example.com:*`. Requests addressed to any other host get
 `421`, which protects a local server from DNS-rebinding attacks by web pages.
+
+`MCP_STATELESS=true` lets any server answer any MCP request, for running several replicas without
+sticky sessions, or on a serverless platform. By default, a client's MCP session lives in the
+memory of the server it started on.
 
 **Security:** without API keys, the server refuses to listen beyond localhost, or with
 `KEY_STORE` set starts and refuses every request until a key is made (`ALLOW_NO_AUTH=true`
