@@ -20,8 +20,17 @@ from siftdog.config import Settings
 from siftdog.fetch import BLOCKED, Fetcher
 from siftdog.keys import create, revoke, rotate
 from siftdog.mcp_server import build_mcp
-from siftdog.policy import ENDPOINTS, Policy, PolicyError, PolicySet, RateLimiter, Refusal
-from siftdog.search import SearchService
+from siftdog.policy import (
+    ENDPOINTS,
+    Policy,
+    PolicyError,
+    PolicySet,
+    RateLimiter,
+    Refusal,
+    parse_policy,
+)
+from siftdog.providers import Hit
+from siftdog.search import SearchService, domain_matches
 
 POLICY = """
 [default]
@@ -359,6 +368,78 @@ def test_extract_refuses_blocked_urls_and_redirects_out(tmp_path, hits):
         "https://other.org/x": BLOCKED,
         "https://docs.example.com/hop": BLOCKED,  # the redirect target is outside the policy
     }
+
+
+# Other ways to write other.org, all of which connect to it.
+SPELLINGS = [
+    "https://OTHER.org/x",
+    "https://other.org./x",
+    "https://other。org/x",
+    "https://other．org/x",
+    "https://other｡org/x",
+    "https://www.other。org/x",
+    "https://docs.example.com@other。org/x",
+]
+
+
+@pytest.mark.parametrize("url", SPELLINGS)
+def test_a_blocked_domain_is_blocked_however_it_is_written(tmp_path, hits, url):
+    asked = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.host)
+        if request.url.path == "/hop":
+            return httpx.Response(302, headers=[(b"location", url.encode())])
+        return httpx.Response(200, html="<p>Something to read on this page.</p>")
+
+    hop = "https://docs.example.com/hop"
+    hits = [Hit("Other", url, "something")]
+    with client(tmp_path, hits, ["k-plain"], transport=httpx.MockTransport(handler)) as api:
+        key = auth("k-plain")
+        read = api.post("/extract", json={"urls": [url, hop]}, headers=key).json()
+        found = api.post("/search", json={"query": "something"}, headers=key).json()
+        refused = [
+            api.post(f"/{endpoint}", json={"url": url}, headers=key).status_code
+            for endpoint in ("crawl", "map")
+        ]
+    assert {f["url"]: f["error"] for f in read["failed_results"]} == {url: BLOCKED, hop: BLOCKED}
+    assert found["results"] == []
+    assert refused == [403, 403]
+    assert set(asked) == {"docs.example.com"}
+
+
+@pytest.mark.parametrize("rule", ["bücher.de", "*.BÜCHER.de", "xn--bcher-kva.de"])
+@pytest.mark.parametrize("host", ["bücher.de", "www.Bücher.de", "xn--bcher-kva.de"])
+def test_international_domains_match_either_way(rule, host):
+    blocked = parse_policy("a", {"blocked_domains": [rule]})
+    only = parse_policy("a", {"allowed_domains": [rule]})
+    assert not blocked.allows_url(f"https://{host}/") and blocked.allows_url("https://buecher.de/")
+    assert only.allows_url(f"https://{host}/") and not only.allows_url("https://buecher.de/")
+    assert domain_matches(f"https://{host}/", [rule.removeprefix("*.")])
+
+
+def test_a_rule_that_could_never_match_is_an_error():
+    with pytest.raises(PolicyError, match="isn't a domain name"):
+        parse_policy("a", {"blocked_domains": ["ok.example", "b\u00ad\u2100.example"]})
+
+
+# urllib raises ValueError for the first two; httpx refuses the third.
+@pytest.mark.parametrize("bad", ["http://[x", "http://a\u2100.example/", "http://\uff45.example/"])
+@pytest.mark.parametrize("restricted", [True, False])
+def test_an_address_that_cannot_be_read_fails_alone(tmp_path, hits, bad, restricted):
+    text = POLICY if restricted else ""
+    good = "https://docs.example.com/install"
+    hits = [Hit("Bad", bad, "something"), Hit("Good", good, "something")]
+    with client(tmp_path, hits, ["k-plain"], text) as api:
+        key = auth("k-plain")
+        read = api.post("/extract", json={"urls": [bad, good]}, headers=key)
+        found = api.post("/search", json={"query": "something"}, headers=key)
+        crawled = api.post("/crawl", json={"url": bad}, headers=key)
+    assert read.status_code == found.status_code == 200
+    assert [r["url"] for r in read.json()["results"]] == [good]
+    assert "invalid URL" in read.json()["failed_results"][0]["error"]
+    assert [r["url"] for r in found.json()["results"]] == [good]
+    assert crawled.status_code == 400 and "invalid url" in crawled.json()["detail"]["error"]
 
 
 def test_crawl_and_map_stay_inside_policy(tmp_path, hits):

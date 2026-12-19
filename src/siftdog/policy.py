@@ -21,7 +21,7 @@ see keys.py). It can instead hold a key of its own, `key_sha256 = "<hex sha256 o
 `key = "..."`), for setups that keep keys in the policy. A section inherits every field it leaves
 out from [default]. KEY_STORE keys without a section get [default], and so do keys in API_KEYS,
 named api-key-1, api-key-2, ... in order. Limits are counted per name.
-Domains match themselves and their subdomains.
+Domains match themselves and their subdomains, however an address spells them.
 
 Whether a key is required is decided at startup and never relaxed while the server runs: an
 empty, missing or broken KEY_STORE refuses everyone, it never lets everyone in.
@@ -40,7 +40,8 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlsplit
+
+import httpx
 
 from .keys import KeyStoreError, StoredKey, iso, looks_made_up, parse_store, read_bytes
 
@@ -65,6 +66,22 @@ LEAK_CHECKS = ("block", "record", "off")
 
 class PolicyError(ValueError):
     """The policy file is invalid. Raised at startup so a typo never silently opens access."""
+
+
+def host_of(url: str) -> str:
+    """The host a request to `url` connects to, or "" when there is none or httpx can't request
+    the URL. Rules are checked against this, never against the host as written: "bücher.de" is
+    looked up as "xn--bcher-kva.de", and "evil。example" (with another dot) as "evil.example"."""
+    try:
+        host = httpx.URL(url).raw_host.decode("ascii").lower().rstrip(".")
+    except (httpx.InvalidURL, ValueError):
+        return ""
+    return "" if "%" in host else host  # httpx escapes what can't be in a name, like "[" or " "
+
+
+def as_looked_up(domain: str) -> str:
+    """A domain name from a rule or a request, spelled as `host_of` spells it. "" if it can't be."""
+    return domain if domain.isascii() else host_of(f"http://{domain}")
 
 
 def _normalize_domain(domain: str) -> str:
@@ -96,7 +113,7 @@ class Policy:
         return not self.allowed_domains or domain_in(host, self.allowed_domains)
 
     def allows_url(self, url: str) -> bool:
-        return self.allows_host(urlsplit(url).hostname or "")
+        return self.allows_host(host_of(url))
 
     @property
     def restricts_domains(self) -> bool:
@@ -134,7 +151,10 @@ def parse_policy(name: str, raw: dict[str, Any], base: Policy = UNRESTRICTED) ->
             domains = raw[key]
             if not isinstance(domains, list) or not all(isinstance(d, str) for d in domains):
                 raise PolicyError(f"[{name}]: {key} must be a list of domain names")
-            values[key] = tuple(d for d in map(_normalize_domain, domains) if d)
+            names = [d for d in map(_normalize_domain, domains) if d]
+            if wrong := [d for d in names if not as_looked_up(d)]:
+                raise PolicyError(f"[{name}]: {key}: {wrong[0]!r} isn't a domain name")
+            values[key] = tuple(map(as_looked_up, names))
     if "endpoints" in raw:
         endpoints = raw["endpoints"]
         if not isinstance(endpoints, list) or not set(endpoints) <= ENDPOINTS:
