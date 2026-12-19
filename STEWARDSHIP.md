@@ -1,7 +1,7 @@
 # Stewardship
 
-Siftdog is open source under the [MIT License](LICENSE). This page says what will stay that way,
-what may be paid, and how to ask about support.
+Siftdog is open source under the [MIT License](LICENSE). This is our commitment to the people who
+run it: what stays free for good, what may be paid, and how to get support.
 
 ## The promise
 
@@ -14,8 +14,8 @@ what may be paid, and how to ask about support.
 - **No phone-home.** The server contacts only the search provider you configure, the pages your
   agents ask for, and Anthropic if you turn on `include_answer` with your own credentials. There
   is no telemetry, no update check and no account, and nothing Siftdog publishes later, free or
-  paid, will add them. This is about software you run. Siftdog Cloud, described below, is a
-  service run for you: it needs an account, and it sees the requests you send it.
+  paid, will add them to software you run. [Siftdog Cloud](#siftdog-cloud-coming-soon) is a
+  service we run for you, so it needs an account and handles the requests you send it.
 - **Security fixes reach the free server first.** They ship in the latest free release, as
   [SECURITY.md](SECURITY.md) describes, never later than in anything paid.
 - **No contributor license agreement.** What you contribute is MIT, like the rest.
@@ -35,23 +35,22 @@ Free in the MIT server, for good:
 - hidden-content cleaning, including future improvements
 - the JSON audit log, with a hash of every page returned
 
-Nothing is paid today. Two things may be.
-
-**Siftdog Cloud**, which is being built: this server, run for you and paid by use.
-
-- No protection is Cloud-only. Every one that Cloud has is in the MIT server too.
-- It adds accounts, billing, a dashboard, and its own ranking of search results. The ranking isn't
-  in the MIT server. It may move there later; nothing moves the other way.
-- The API is the same, so you can move to your own server: change the URL and the key, and set
-  your rules up there.
-
-**Features for organizations**, if there is demand, such as agent keys tied to your identity
-provider, audit records a third party can verify, or rate limits shared across replicas. They
-will:
+We may offer features for organizations, such as agent keys tied to your identity provider, audit
+records a third party can verify, or rate limits shared across replicas. They will:
 
 - be listed in this file;
 - live in a separate package, built on extension points anyone can use;
 - move into the free server once every user needs them.
+
+## Siftdog Cloud (coming soon)
+
+The same server, run for you. Get a key, set your rules and pay for what you use.
+
+- **Every protection is in both versions.** None will be Cloud-only.
+- **Cloud adds** accounts, a dashboard and its own search ranking, which isn't part of the MIT
+  server.
+- **You can leave whenever you like.** The API is the same: point your agents at your own server and
+  set up your rules there.
 
 ## Support and pricing
 
