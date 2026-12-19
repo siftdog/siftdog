@@ -185,6 +185,29 @@ def test_a_key_in_the_url_is_warned_about_once_per_agent(hits, caplog):
     assert "Authorization: Bearer" in warnings[0] and "k1" not in warnings[0].split()[1:]
 
 
+def test_a_session_lives_on_one_server_unless_stateless(hits):
+    """Behind a load balancer, a client's next request can reach another server."""
+    list_tools = {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
+    for stateless, status in ((False, 404), (True, 200)):
+        one, other = (http_client(hits, mcp_stateless=stateless) for _ in range(2))
+        with one, other:
+            started = one.post("/mcp", json=INITIALIZE, headers=MCP_HEADERS)
+            session = started.headers.get("mcp-session-id")
+            assert (session is None) == stateless
+            headers = MCP_HEADERS | ({"mcp-session-id": session} if session else {})
+            resp = other.post("/mcp", json=list_tools, headers=headers)
+        assert resp.status_code == status
+        assert ("siftdog_search" in resp.text) == stateless
+
+
+def test_stateless_mcp_refuses_streams_that_would_stay_open(hits):
+    with http_client(hits, mcp_stateless=True, api_keys=["k1"]) as client:
+        headers = {"Accept": "text/event-stream", "Authorization": "Bearer k1"}
+        resp = client.get("/mcp", headers=headers)
+        assert resp.status_code == 405 and resp.headers["allow"] == "POST"
+        assert client.post("/mcp", json=INITIALIZE, headers=MCP_HEADERS).status_code == 401
+
+
 def test_rest_endpoints_unaffected(hits):
     with http_client(hits) as client:
         assert client.post("/extract", json={"urls": list(PAGES)[:1]}).status_code == 200
