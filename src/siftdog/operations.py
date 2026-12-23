@@ -31,7 +31,7 @@ from .models import (
     SearchRequest,
     SearchResponse,
 )
-from .policy import UNRESTRICTED, Policy, domain_in
+from .policy import UNRESTRICTED, Policy, as_looked_up, host_of
 from .providers import ProviderError
 from .search import SearchService
 
@@ -86,18 +86,20 @@ async def leak_refusal(policy: Policy, where: str, *texts: str) -> str | None:
 
 
 def scope_search(req: SearchRequest, policy: Policy) -> SearchRequest:
-    """Narrow a search to the policy's domains: include_domains is intersected with the
-    allowed domains (or set to them), and blocked domains are added to exclude_domains."""
+    """Narrow a search to the policy's domains: include_domains keeps only the domains the key
+    may reach (or is set to the allowed domains), and blocked domains are added to
+    exclude_domains. include_domains naming no domain in reach is refused before the search is
+    sent. The query's own site: operators are left to the search backend: whether one reads
+    them, and how, can't be told from the text (`-(site:a OR site:b)`, quotes, `site:a.com,`)."""
     include = req.include_domains
-    if policy.allowed_domains:
-        if include:
-            include = [d for d in include if domain_in(d.strip(), policy.allowed_domains)]
-            if not include:
-                raise OperationError(
-                    403, f"include_domains are outside the domains key '{policy.name}' may reach"
-                )
-        else:
-            include = list(policy.allowed_domains)
+    if include and policy.restricts_domains:
+        include = [d for d in include if policy.allows_host(as_looked_up(d.strip()))]
+        if not include:
+            raise OperationError(
+                403, f"include_domains are outside the domains key '{policy.name}' may reach"
+            )
+    if policy.allowed_domains and not include:
+        include = list(policy.allowed_domains)
     exclude = [*req.exclude_domains, *policy.blocked_domains]
     return req.model_copy(update={"include_domains": include, "exclude_domains": exclude})
 
@@ -189,6 +191,8 @@ async def _extract(
     async def one(url: str) -> ExtractResult | FailedResult:
         if reason := await leak_refusal(policy, "url", url):
             return FailedResult(url=url, error=reason)
+        if not host_of(url):
+            return FailedResult(url=url, error="invalid URL: only absolute http(s) URLs work")
         if not policy.allows_url(url):
             return FailedResult(url=url, error=BLOCKED)
         try:
@@ -229,6 +233,8 @@ async def scope_traversal(
         start_url = normalize_start_url(req.url)
     except ValueError as e:  # urllib can't parse it, e.g. an unclosed IPv6 bracket
         raise OperationError(400, f"invalid url: {e}") from e
+    if not host_of(start_url):
+        raise OperationError(400, "invalid url: not an address that can be requested")
     if not policy.allows_url(start_url):
         raise OperationError(403, f"{req.url} is outside the domains key '{policy.name}' may reach")
     req.limit = min(req.limit, settings.crawl_max_limit, policy.max_crawl_pages or req.limit)

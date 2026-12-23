@@ -20,8 +20,17 @@ from siftdog.config import Settings
 from siftdog.fetch import BLOCKED, Fetcher
 from siftdog.keys import create, revoke, rotate
 from siftdog.mcp_server import build_mcp
-from siftdog.policy import ENDPOINTS, Policy, PolicyError, PolicySet, RateLimiter, Refusal
-from siftdog.search import SearchService
+from siftdog.policy import (
+    ENDPOINTS,
+    Policy,
+    PolicyError,
+    PolicySet,
+    RateLimiter,
+    Refusal,
+    parse_policy,
+)
+from siftdog.providers import Hit
+from siftdog.search import SearchService, domain_matches
 
 POLICY = """
 [default]
@@ -47,7 +56,9 @@ def policy_file(tmp_path, text: str = POLICY) -> str:
     return str(path)
 
 
-def client(tmp_path, hits, api_keys=(), text: str = POLICY, transport=None) -> TestClient:
+def client(
+    tmp_path, hits, api_keys=(), text: str = POLICY, transport=None, provider=None
+) -> TestClient:
     settings = Settings(
         api_keys=list(api_keys),
         policy_file=policy_file(tmp_path, text),
@@ -55,7 +66,7 @@ def client(tmp_path, hits, api_keys=(), text: str = POLICY, transport=None) -> T
         _env_file=None,
     )
     fetcher = Fetcher(httpx.AsyncClient(transport=transport or mock_transport()), settings)
-    service = SearchService(FakeProvider(hits), fetcher, FakeAnswerer())
+    service = SearchService(provider or FakeProvider(hits), fetcher, FakeAnswerer())
     return TestClient(create_app(settings, service))
 
 
@@ -335,6 +346,34 @@ def test_search_drops_blocked_domains(tmp_path, hits):
     assert "https://other.org/x" not in {r["url"] for r in resp.json()["results"]}
 
 
+def test_include_domains_drop_blocked_domains_and_are_refused_when_none_is_left(tmp_path, hits):
+    provider = FakeProvider(hits)
+    with client(tmp_path, hits, api_keys=["k-plain"], provider=provider) as api:
+
+        def search(include: list[str]):
+            body = {"query": "usage", "include_domains": include}
+            return api.post("/search", json=body, headers=auth("k-plain"))
+
+        refused = [search(["other.org"]), search(["docs.other.org"])]  # k-plain blocks other.org
+        assert provider.queries == []  # refused before the search is sent
+        narrowed = search(["docs.example.com", "other.org"])
+    assert [r.status_code for r in refused] == [403, 403]
+    assert "include_domains are outside the domains key" in refused[0].json()["detail"]["error"]
+    assert narrowed.status_code == 200
+    assert provider.domains["include_domains"] == ["docs.example.com"]
+
+
+def test_site_operators_in_the_query_are_left_to_the_search_backend(tmp_path, hits):
+    """Whether a backend reads site: in the query, and how (`-(site:a OR site:b)`, quotes,
+    `site:a.com,`), can't be told from the text, so it isn't refused: the results are filtered."""
+    provider = FakeProvider(hits)
+    with client(tmp_path, hits, provider=provider) as api:
+        resp = api.post("/search", json={"query": "usage site:other.org"}, headers=auth("k-docs"))
+    assert resp.status_code == 200
+    assert provider.queries == ["usage site:other.org"]
+    assert "https://other.org/x" not in {r["url"] for r in resp.json()["results"]}
+
+
 def test_extract_refuses_blocked_urls_and_redirects_out(tmp_path, hits):
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/hop":
@@ -359,6 +398,78 @@ def test_extract_refuses_blocked_urls_and_redirects_out(tmp_path, hits):
         "https://other.org/x": BLOCKED,
         "https://docs.example.com/hop": BLOCKED,  # the redirect target is outside the policy
     }
+
+
+# Other ways to write other.org, all of which connect to it.
+SPELLINGS = [
+    "https://OTHER.org/x",
+    "https://other.org./x",
+    "https://other。org/x",
+    "https://other．org/x",
+    "https://other｡org/x",
+    "https://www.other。org/x",
+    "https://docs.example.com@other。org/x",
+]
+
+
+@pytest.mark.parametrize("url", SPELLINGS)
+def test_a_blocked_domain_is_blocked_however_it_is_written(tmp_path, hits, url):
+    asked = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.host)
+        if request.url.path == "/hop":
+            return httpx.Response(302, headers=[(b"location", url.encode())])
+        return httpx.Response(200, html="<p>Something to read on this page.</p>")
+
+    hop = "https://docs.example.com/hop"
+    hits = [Hit("Other", url, "something")]
+    with client(tmp_path, hits, ["k-plain"], transport=httpx.MockTransport(handler)) as api:
+        key = auth("k-plain")
+        read = api.post("/extract", json={"urls": [url, hop]}, headers=key).json()
+        found = api.post("/search", json={"query": "something"}, headers=key).json()
+        refused = [
+            api.post(f"/{endpoint}", json={"url": url}, headers=key).status_code
+            for endpoint in ("crawl", "map")
+        ]
+    assert {f["url"]: f["error"] for f in read["failed_results"]} == {url: BLOCKED, hop: BLOCKED}
+    assert found["results"] == []
+    assert refused == [403, 403]
+    assert set(asked) == {"docs.example.com"}
+
+
+@pytest.mark.parametrize("rule", ["bücher.de", "*.BÜCHER.de", "xn--bcher-kva.de"])
+@pytest.mark.parametrize("host", ["bücher.de", "www.Bücher.de", "xn--bcher-kva.de"])
+def test_international_domains_match_either_way(rule, host):
+    blocked = parse_policy("a", {"blocked_domains": [rule]})
+    only = parse_policy("a", {"allowed_domains": [rule]})
+    assert not blocked.allows_url(f"https://{host}/") and blocked.allows_url("https://buecher.de/")
+    assert only.allows_url(f"https://{host}/") and not only.allows_url("https://buecher.de/")
+    assert domain_matches(f"https://{host}/", [rule.removeprefix("*.")])
+
+
+def test_a_rule_that_could_never_match_is_an_error():
+    with pytest.raises(PolicyError, match="isn't a domain name"):
+        parse_policy("a", {"blocked_domains": ["ok.example", "b\u00ad\u2100.example"]})
+
+
+# urllib raises ValueError for the first two; httpx refuses the third.
+@pytest.mark.parametrize("bad", ["http://[x", "http://a\u2100.example/", "http://\uff45.example/"])
+@pytest.mark.parametrize("restricted", [True, False])
+def test_an_address_that_cannot_be_read_fails_alone(tmp_path, hits, bad, restricted):
+    text = POLICY if restricted else ""
+    good = "https://docs.example.com/install"
+    hits = [Hit("Bad", bad, "something"), Hit("Good", good, "something")]
+    with client(tmp_path, hits, ["k-plain"], text) as api:
+        key = auth("k-plain")
+        read = api.post("/extract", json={"urls": [bad, good]}, headers=key)
+        found = api.post("/search", json={"query": "something"}, headers=key)
+        crawled = api.post("/crawl", json={"url": bad}, headers=key)
+    assert read.status_code == found.status_code == 200
+    assert [r["url"] for r in read.json()["results"]] == [good]
+    assert "invalid URL" in read.json()["failed_results"][0]["error"]
+    assert [r["url"] for r in found.json()["results"]] == [good]
+    assert crawled.status_code == 400 and "invalid url" in crawled.json()["detail"]["error"]
 
 
 def test_crawl_and_map_stay_inside_policy(tmp_path, hits):
