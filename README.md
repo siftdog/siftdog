@@ -6,13 +6,14 @@
 [![PyPI](https://img.shields.io/pypi/v/siftdog.svg)](https://pypi.org/project/siftdog/)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
-**[Website](https://siftdog.com/) · [Benchmark](https://siftdog.com/benchmark/) · [Blog](https://siftdog.com/blog/)**
+**[Website](https://siftdog.com/) · [Siftdog Cloud](https://siftdog.com/pricing/) · [Benchmark](https://siftdog.com/benchmark/) · [Blog](https://siftdog.com/blog/)**
 
 ## Turn off your agent's internet. Keep its web access.
 
 Siftdog is a self-hosted server that gives AI agents web search, page reading, crawling and site
 maps under rules you set, and writes a signed record of everything they did with it. MIT licensed,
-with a REST API and a built-in MCP server.
+with a REST API and a built-in MCP server. Rather not run a server?
+[Siftdog Cloud](#is-there-a-hosted-version) is the hosted version.
 
 Use it in either of two ways:
 
@@ -307,8 +308,7 @@ Measured results: [Siftdog vs Tavily search benchmark](https://siftdog.com/bench
 **When to pick something else:** if you need JavaScript-rendered pages or a scraping platform with
 more features, look at Firecrawl or crw. Siftdog is for teams that want their agents' web search
 and fetch under their own rules and logs, without being tied to one search provider. If you'd rather
-not run a server, our hosted version, [Siftdog Cloud](STEWARDSHIP.md#siftdog-cloud-coming-soon), is
-on the way.
+not run a server, use our hosted version, [Siftdog Cloud](#is-there-a-hosted-version).
 
 ### Where else you could put these controls
 
@@ -346,8 +346,26 @@ server.
 
 ### Is Siftdog free?
 Yes. The server is MIT licensed and always will be, with every protection included and no limits on
-agents, keys or requests. Prefer not to run it yourself? Siftdog Cloud, our paid hosted version, is
-on the way. [Our commitment](STEWARDSHIP.md) says what stays free.
+agents, keys or requests. Prefer not to run it yourself? [Siftdog Cloud](#is-there-a-hosted-version),
+our hosted version, is paid per request. [Our commitment](STEWARDSHIP.md) says what stays free.
+
+### Is there a hosted version?
+Yes: Siftdog Cloud, run by us at `https://api.siftdog.com`, with MCP at
+`https://api.siftdog.com/mcp`. Make a key for each agent at
+[cloud.siftdog.com](https://cloud.siftdog.com/), give it its rules, and pay per request with prepaid
+credits: 1 credit is one basic search ($0.008), and new accounts get 125 free credits
+([pricing](https://siftdog.com/pricing/)). The official Tavily clients work by setting the base URL
+to `https://api.siftdog.com`. For Claude Code:
+
+```bash
+claude mcp add --transport http siftdog https://api.siftdog.com/mcp \
+  --header "Authorization: Bearer $SIFTDOG_KEY"
+```
+
+Search results come from Mojeek, an independent index, with each project's official documentation
+first. Cloud keeps what each request cost, never its query, URLs or results. It has no signed audit
+log and no generated answers (`include_answer`): for those, run Siftdog yourself.
+[STEWARDSHIP.md](STEWARDSHIP.md#siftdog-cloud) has the details.
 
 ### Our security team has questions. Where are the answers?
 In [docs/security-questions.md](docs/security-questions.md): what data it handles and stores, access,

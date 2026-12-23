@@ -14,7 +14,7 @@ run it: what stays free for good, what may be paid, and how to get support.
 - **No phone-home.** The server contacts only the search provider you configure, the pages your
   agents ask for, and Anthropic if you turn on `include_answer` with your own credentials. There
   is no telemetry, no update check and no account, and nothing Siftdog publishes later, free or
-  paid, will add them to software you run. [Siftdog Cloud](#siftdog-cloud-coming-soon) is a
+  paid, will add them to software you run. [Siftdog Cloud](#siftdog-cloud) is a
   service we run for you, so it needs an account and handles the requests you send it.
 - **Security fixes reach the free server first.** They ship in the latest free release, as
   [SECURITY.md](SECURITY.md) describes, never later than in anything paid.
@@ -42,13 +42,22 @@ records a third party can verify, or rate limits shared across replicas. They wi
 - live in a separate package, built on extension points anyone can use;
 - move into the free server once every user needs them.
 
-## Siftdog Cloud (coming soon)
+## Siftdog Cloud
 
-The same server, run for you. Get a key, set your rules and pay for what you use.
+[Siftdog Cloud](https://siftdog.com/pricing/) is the Siftdog server run by us, at
+`https://api.siftdog.com`. Make a key for each agent in the dashboard, give it its rules, and pay
+for what your agents use with prepaid credits.
 
-- **Every protection is in both versions.** None will be Cloud-only.
-- **Cloud adds** accounts, a dashboard and its own search ranking, which isn't part of the MIT
-  server.
+- **No protection is Cloud-only.** Per-key rules, leak checks, the guards against internal
+  addresses and hidden-content cleaning are in both, and anything that protects an agent will be
+  in the MIT server too.
+- **Cloud doesn't have everything the MIT server has.** It has no signed audit log, which covers a
+  whole server, and no generated answers (`include_answer`). For those, run Siftdog yourself.
+- **Cloud adds** accounts, a dashboard and its own search ranking: results come from Mojeek, an
+  independent index, with each project's official documentation first. The ranking isn't part of
+  the MIT server.
+- **We don't keep what you search.** Cloud records what each request cost, never its query, URLs or
+  results. Mojeek keeps queries, without who sent them, for up to 90 days, only to fix faults.
 - **You can leave whenever you like.** The API is the same: point your agents at your own server and
   set up your rules there.
 
@@ -56,4 +65,5 @@ The same server, run for you. Get a key, set your rules and pay for what you use
 
 Siftdog is built and maintained by Sarvar ([@khsarvar](https://github.com/khsarvar)). If your
 organization wants support, help with a security review, or a say in what gets built for teams,
-email [hello@siftdog.com](mailto:hello@siftdog.com) to ask about pricing.
+email [hello@siftdog.com](mailto:hello@siftdog.com) to ask about pricing. Siftdog Cloud's prices are
+at [siftdog.com/pricing](https://siftdog.com/pricing/).
