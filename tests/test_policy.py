@@ -20,6 +20,7 @@ from siftdog.config import Settings
 from siftdog.fetch import BLOCKED, Fetcher
 from siftdog.keys import create, revoke, rotate
 from siftdog.mcp_server import build_mcp
+from siftdog.operations import query_sites
 from siftdog.policy import (
     ENDPOINTS,
     Policy,
@@ -56,7 +57,9 @@ def policy_file(tmp_path, text: str = POLICY) -> str:
     return str(path)
 
 
-def client(tmp_path, hits, api_keys=(), text: str = POLICY, transport=None) -> TestClient:
+def client(
+    tmp_path, hits, api_keys=(), text: str = POLICY, transport=None, provider=None
+) -> TestClient:
     settings = Settings(
         api_keys=list(api_keys),
         policy_file=policy_file(tmp_path, text),
@@ -64,7 +67,7 @@ def client(tmp_path, hits, api_keys=(), text: str = POLICY, transport=None) -> T
         _env_file=None,
     )
     fetcher = Fetcher(httpx.AsyncClient(transport=transport or mock_transport()), settings)
-    service = SearchService(FakeProvider(hits), fetcher, FakeAnswerer())
+    service = SearchService(provider or FakeProvider(hits), fetcher, FakeAnswerer())
     return TestClient(create_app(settings, service))
 
 
@@ -342,6 +345,61 @@ def test_search_drops_blocked_domains(tmp_path, hits):
     with client(tmp_path, hits, api_keys=["k-plain"]) as api:
         resp = api.post("/search", json={"query": "something"}, headers=auth("k-plain"))
     assert "https://other.org/x" not in {r["url"] for r in resp.json()["results"]}
+
+
+def test_query_sites_reads_the_querys_site_operators():
+    assert query_sites("usage site:docs.example.com") == ["docs.example.com"]
+    assert query_sites("(site:a.example OR SITE:B.org) q") == ["a.example", "b.org"]
+    assert query_sites("q site:https://docs.example.com/usage site:*.other.org") == [
+        "docs.example.com",
+        "other.org",
+    ]
+    assert query_sites("q site:bücher.de") == ["xn--bcher-kva.de"]
+    assert query_sites("q -site:other.org website:x.org site: site:%") == []
+
+
+def test_search_with_site_operators_out_of_reach_is_refused_before_it_is_sent(tmp_path, hits):
+    provider = FakeProvider(hits)
+    with client(tmp_path, hits, api_keys=["k-plain"], provider=provider) as api:
+
+        def search(query: str, key: str = "k-docs", **extra):
+            return api.post("/search", json={"query": query, **extra}, headers=auth(key))
+
+        refused = [
+            search("usage site:other.org"),  # outside the allowed domains
+            search("usage (SITE:elsewhere.net OR site:https://other.org/x)"),
+            search("usage site:docs.other.org", "k-plain"),  # in a blocked domain
+            search("usage", "k-plain", include_domains=["docs.other.org"]),
+        ]
+        assert provider.queries == []
+        allowed = [
+            search("usage site:docs.example.com/usage"),
+            search("usage site:example.com"),  # its docs.example.com pages are in reach
+            search("usage (site:other.org OR site:docs.example.com)"),
+            search("usage -site:other.org"),  # leaves a site out
+            search("usage site:docs.example.com", "k-plain"),  # k-plain blocks only other.org
+        ]
+        narrowed = search("usage", "k-plain", include_domains=["docs.example.com", "other.org"])
+    assert [r.status_code for r in refused] == [403] * 4
+    assert refused[0].json()["detail"]["error"] == (
+        "the query's site: domains are outside the domains key 'docs-only' may reach"
+    )
+    assert "include_domains are outside" in refused[3].json()["detail"]["error"]
+    assert [r.status_code for r in allowed] == [200] * 5
+    assert narrowed.status_code == 200
+    assert provider.domains["include_domains"] == ["docs.example.com"]
+
+
+def test_mcp_search_refuses_site_operators_out_of_reach(tmp_path, hits):
+    with TestClient(client(tmp_path, hits).app, base_url="http://localhost:8000") as api:
+        refused = mcp_call(api, "k-docs", "siftdog_search", {"query": "usage site:other.org"})
+    assert "the query's site: domains are outside the domains key 'docs-only'" in refused
+
+
+def test_site_search_without_domain_rules_is_sent(make_client):
+    with make_client() as api:
+        resp = api.post("/search", json={"query": "usage site:other.org"})
+    assert resp.status_code == 200
 
 
 def test_extract_refuses_blocked_urls_and_redirects_out(tmp_path, hits):

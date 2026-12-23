@@ -115,6 +115,15 @@ class Policy:
     def allows_url(self, url: str) -> bool:
         return self.allows_host(host_of(url))
 
+    def reaches_part_of(self, host: str) -> bool:
+        """Whether some pages under `host` (it or its subdomains) may be reached, so that a
+        search limited to it can find something: `example.com` for a key allowed only
+        `docs.example.com`, but not a host inside a blocked domain."""
+        if not host or domain_in(host, self.blocked_domains):
+            return False
+        allowed = self.allowed_domains
+        return not allowed or domain_in(host, allowed) or any(domain_in(d, [host]) for d in allowed)
+
     @property
     def restricts_domains(self) -> bool:
         return bool(self.allowed_domains or self.blocked_domains)
