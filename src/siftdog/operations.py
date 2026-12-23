@@ -38,9 +38,6 @@ from .search import SearchService
 log = logging.getLogger(__name__)
 
 MAX_URLS = 20  # in one /extract
-# A query's own site: operators ("site:a.com", "(site:a.com OR site:b.org)"), but not -site:,
-# which leaves a site out. No repeat inside another, so it's linear in the query's length.
-SITE_OPERATOR = re.compile(r"(?<![\w-])site:([^\s()\"']+)", re.IGNORECASE)
 
 
 class OperationError(Exception):
@@ -88,31 +85,19 @@ async def leak_refusal(policy: Policy, where: str, *texts: str) -> str | None:
     )
 
 
-def query_sites(query: str) -> list[str]:
-    """The hosts that a query's own site: operators name, spelled as `host_of` spells them.
-    Values that can't be read as a host are left out."""
-    hosts = []
-    for value in SITE_OPERATOR.findall(query):
-        value = value.removeprefix("*.").lstrip(".")
-        if host := host_of(value if "://" in value else f"http://{value}"):
-            hosts.append(host)
-    return hosts
-
-
 def scope_search(req: SearchRequest, policy: Policy) -> SearchRequest:
     """Narrow a search to the policy's domains: include_domains keeps only the domains the key
     may reach (or is set to the allowed domains), and blocked domains are added to
-    exclude_domains. A search that could only come back empty is refused before it's sent (or
-    counted): include_domains, or the query's own site: operators, naming no domain in reach."""
-    outside = f"outside the domains key '{policy.name}' may reach"
+    exclude_domains. include_domains naming no domain in reach is refused before the search is
+    sent. The query's own site: operators are left to the search backend: whether one reads
+    them, and how, can't be told from the text (`-(site:a OR site:b)`, quotes, `site:a.com,`)."""
     include = req.include_domains
     if include and policy.restricts_domains:
         include = [d for d in include if policy.allows_host(as_looked_up(d.strip()))]
         if not include:
-            raise OperationError(403, f"include_domains are {outside}")
-    sites = query_sites(req.query)
-    if sites and not any(policy.reaches_part_of(site) for site in sites):
-        raise OperationError(403, f"the query's site: domains are {outside}")
+            raise OperationError(
+                403, f"include_domains are outside the domains key '{policy.name}' may reach"
+            )
     if policy.allowed_domains and not include:
         include = list(policy.allowed_domains)
     exclude = [*req.exclude_domains, *policy.blocked_domains]
