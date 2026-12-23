@@ -507,9 +507,10 @@ daily_requests = 2000
 ```
 
 - **Domains** apply everywhere: search results, every page fetched (including each redirect
-  hop), and links followed by `/crawl` and `/map`. `include_domains` is narrowed to the allowed
-  domains; blocked domains are added to `exclude_domains`. Domains match their subdomains, and
-  international names match however they're written (`bücher.de` or `xn--bcher-kva.de`).
+  hop), and links followed by `/crawl` and `/map`. `include_domains` keeps only the domains the
+  key may reach, and is refused with `403` before the search is sent if none is left; blocked
+  domains are added to `exclude_domains`. Domains match their subdomains, and international names
+  match however they're written (`bücher.de` or `xn--bcher-kva.de`).
 - **Refusals** are `403` (endpoint, domain or `include_answer` not allowed), `429` with
   `Retry-After` (rate limit), and `/extract` lists blocked URLs in `failed_results`. MCP tool
   calls get the same rules for the key that opened the connection; `siftdog mcp` over stdio

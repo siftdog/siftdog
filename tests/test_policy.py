@@ -56,7 +56,9 @@ def policy_file(tmp_path, text: str = POLICY) -> str:
     return str(path)
 
 
-def client(tmp_path, hits, api_keys=(), text: str = POLICY, transport=None) -> TestClient:
+def client(
+    tmp_path, hits, api_keys=(), text: str = POLICY, transport=None, provider=None
+) -> TestClient:
     settings = Settings(
         api_keys=list(api_keys),
         policy_file=policy_file(tmp_path, text),
@@ -64,7 +66,7 @@ def client(tmp_path, hits, api_keys=(), text: str = POLICY, transport=None) -> T
         _env_file=None,
     )
     fetcher = Fetcher(httpx.AsyncClient(transport=transport or mock_transport()), settings)
-    service = SearchService(FakeProvider(hits), fetcher, FakeAnswerer())
+    service = SearchService(provider or FakeProvider(hits), fetcher, FakeAnswerer())
     return TestClient(create_app(settings, service))
 
 
@@ -341,6 +343,34 @@ def test_search_is_scoped_to_allowed_domains(tmp_path, hits):
 def test_search_drops_blocked_domains(tmp_path, hits):
     with client(tmp_path, hits, api_keys=["k-plain"]) as api:
         resp = api.post("/search", json={"query": "something"}, headers=auth("k-plain"))
+    assert "https://other.org/x" not in {r["url"] for r in resp.json()["results"]}
+
+
+def test_include_domains_drop_blocked_domains_and_are_refused_when_none_is_left(tmp_path, hits):
+    provider = FakeProvider(hits)
+    with client(tmp_path, hits, api_keys=["k-plain"], provider=provider) as api:
+
+        def search(include: list[str]):
+            body = {"query": "usage", "include_domains": include}
+            return api.post("/search", json=body, headers=auth("k-plain"))
+
+        refused = [search(["other.org"]), search(["docs.other.org"])]  # k-plain blocks other.org
+        assert provider.queries == []  # refused before the search is sent
+        narrowed = search(["docs.example.com", "other.org"])
+    assert [r.status_code for r in refused] == [403, 403]
+    assert "include_domains are outside the domains key" in refused[0].json()["detail"]["error"]
+    assert narrowed.status_code == 200
+    assert provider.domains["include_domains"] == ["docs.example.com"]
+
+
+def test_site_operators_in_the_query_are_left_to_the_search_backend(tmp_path, hits):
+    """Whether a backend reads site: in the query, and how (`-(site:a OR site:b)`, quotes,
+    `site:a.com,`), can't be told from the text, so it isn't refused: the results are filtered."""
+    provider = FakeProvider(hits)
+    with client(tmp_path, hits, provider=provider) as api:
+        resp = api.post("/search", json={"query": "usage site:other.org"}, headers=auth("k-docs"))
+    assert resp.status_code == 200
+    assert provider.queries == ["usage site:other.org"]
     assert "https://other.org/x" not in {r["url"] for r in resp.json()["results"]}
 
 
