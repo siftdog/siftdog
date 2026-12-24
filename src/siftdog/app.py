@@ -79,7 +79,13 @@ async def service_context(settings: Settings) -> AsyncIterator[SearchService]:
         httpx.AsyncClient(transport=fetch_transport) as fetch_client,
         contextlib.AsyncExitStack() as stack,
     ):
-        fetcher = Fetcher(fetch_client, settings)
+        public_client = None
+        if settings.allow_private_networks and settings.browser_url:
+            # A public page's scripts still get public addresses only (see render.py).
+            public_client = await stack.enter_async_context(
+                httpx.AsyncClient(transport=public_only_transport())
+            )
+        fetcher = Fetcher(fetch_client, settings, public_client)
         # The browser fetches nothing itself: every request a page makes goes through `fetcher`.
         renderer = None
         if settings.browser_url:

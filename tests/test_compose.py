@@ -97,8 +97,16 @@ def test_the_browser_reaches_nothing_but_the_api(path):
         },
     }
     assert services["api"]["environment"]["BROWSER_URL"] == "http://browser:9222"
-    for setting in ("read_only", "tmpfs", "cap_drop", "security_opt"):
+    for setting in ("read_only", "cap_drop", "security_opt"):
         assert services["browser"][setting] == services["api"][setting]
+
+
+@pytest.mark.parametrize("path", [SINGLE, CHECKOUT])
+def test_a_page_cant_use_up_the_hosts_memory(path):
+    browser = load(path)["services"]["browser"]
+    assert browser["mem_limit"] == browser["memswap_limit"] == "1g"
+    assert browser["pids_limit"] == 512
+    assert browser["tmpfs"] == ["/tmp:size=256m"]
 
 
 def test_both_images_use_the_same_playwright():

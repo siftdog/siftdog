@@ -87,7 +87,12 @@ services:
     restart: unless-stopped # back up if a page crashes it; the API reconnects
     networks: [browser]
     read_only: true
-    tmpfs: [/tmp]
+    # A page's scripts can fill memory: past these limits this container is the one stopped, and it
+    # restarts. /tmp counts towards the memory.
+    tmpfs: ["/tmp:size=256m"]
+    mem_limit: 1g
+    memswap_limit: 1g # the same as mem_limit: no swap
+    pids_limit: 512
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 

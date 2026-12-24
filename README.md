@@ -635,7 +635,8 @@ is on by default and writes to stdout; set `AUDIT_LOG` to a file path to write t
 - `fetches` lists every page the server requested for the call, with `final_url` after
   redirects and `outcome` `ok`, `blocked` or `error`.
 - `rendered` lists the pages run in the [browser](#javascript-rendering), each with what it
-  loaded: `requests` (files fetched for it), `bytes`, the `hosts` they came from, `skipped`
+  loaded: `requests` (files fetched for it), `bytes` (read for them, refused files
+  included), the `hosts` contacted for them, redirects included, `skipped`
   (images, fonts and frames, never loaded), and `refused`: each file not fetched, with the reason
   (another method than GET, the key's domain rules, a private address, a limit). `outcome` is
   `error`, with `error`, when the browser couldn't render the page; its HTML's text is returned.
@@ -754,8 +755,18 @@ What a rendered page may load:
   send a form or write to an API. Apps that load their content with `POST`, such as some search
   and GraphQL apps, stay empty.
 - At most `RENDER_MAX_REQUESTS` files (100) and 20 MB, within `RENDER_TIMEOUT` (15 seconds).
+- A document of at most `FETCH_MAX_BYTES` once its scripts have run: past that, its HTML's text is
+  returned.
 - No images, fonts, media, frames, WebSockets or service workers.
 - Nothing from an earlier page: each page gets a new browser context, without cookies or storage.
+
+One request may spend `RENDER_BUDGET` seconds (120) rendering, waiting for the browser included;
+the pages left after that are read from their HTML, and `rendered` lists them as errors. The
+browser takes requests' pages in turn, so a long crawl doesn't hold up other agents.
+
+With `ALLOW_PRIVATE_NETWORKS=true`, a page from a public address still can't load anything from a
+private one: its scripts could read an internal service and send the text to their own server.
+Pages from your own network can load from both.
 
 Every file is held to the agent's domain rules, so a page whose scripts come from a CDN outside
 `allowed_domains` renders without them. The audit record's [`rendered`](#audit-log) list says what
@@ -783,7 +794,7 @@ Environment variables (see `.env.example`): `KEY_STORE`, `API_KEYS`, `ALLOW_NO_A
 `PARALLEL_API_KEY`, `TAVILY_API_KEY`, `SANITIZE_CONTENT`, `ANSWER_ENABLED`,
 `ANSWER_MODEL`, `ANSWER_EFFORT`, `FETCH_TIMEOUT`, `FETCH_CONCURRENCY`, `FETCH_MAX_BYTES`,
 `ALLOW_PRIVATE_NETWORKS`, `CRAWL_MAX_LIMIT`, `BROWSER_URL`, `RENDER_TIMEOUT`,
-`RENDER_CONCURRENCY`, `RENDER_MAX_REQUESTS`, `MCP_ALLOWED_HOSTS`, `MCP_STATELESS`.
+`RENDER_CONCURRENCY`, `RENDER_MAX_REQUESTS`, `RENDER_BUDGET`, `MCP_ALLOWED_HOSTS`, `MCP_STATELESS`.
 
 `MCP_ALLOWED_HOSTS` lists the hostnames the `/mcp` endpoint answers besides `localhost`, for
 example `search.example.com,search.example.com:*`. Requests addressed to any other host get

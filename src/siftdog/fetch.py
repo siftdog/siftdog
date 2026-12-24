@@ -21,6 +21,7 @@ import zlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import partial
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import TypeVar
 from urllib.parse import urljoin, urlsplit
 
@@ -58,6 +59,7 @@ class Page:
     url: str  # final URL after redirects
     html: str
     content_type: str  # lower case, without parameters
+    public: bool = True  # False when it came from a private address (ALLOW_PRIVATE_NETWORKS)
 
 
 # Response headers a Resource leaves out: the body is given whole and already decompressed.
@@ -73,6 +75,49 @@ class Resource:
     status: int
     headers: list[tuple[str, str]]  # lower-case names; without _BODY_HEADERS
     body: bytes
+    public: bool = True  # as in Page
+    redirected: bool = False
+
+
+# Request headers that log in to the site they were meant for, dropped when it redirects elsewhere.
+_CREDENTIALS = {"authorization", "cookie"}
+_PORTS = {"http": 80, "https": 443}
+
+
+def _origin(url: str) -> tuple[str, str | None, int | None]:
+    parts = urlsplit(url)
+    return parts.scheme, parts.hostname, parts.port or _PORTS.get(parts.scheme)
+
+
+def _without_credentials(headers: dict[str, str]) -> dict[str, str]:
+    return {name: value for name, value in headers.items() if name.lower() not in _CREDENTIALS}
+
+
+@dataclass
+class ByteBudget:
+    """What the files of one rendered page may add up to. They load in parallel and share it:
+    every byte read counts as it arrives (after decompression), whether or not its file is kept."""
+
+    limit: int
+    used: int = 0
+
+    @property
+    def left(self) -> int:
+        return max(0, self.limit - self.used)
+
+    @property
+    def error(self) -> str:
+        return f"over {self.limit:,} bytes for the page"
+
+    def check(self) -> None:
+        """Refuse to start a file when nothing is left."""
+        if self.used >= self.limit:
+            raise FetchError(self.error)
+
+    def spend(self, size: int) -> None:
+        self.used += size
+        if self.used > self.limit:
+            raise FetchError(self.error)
 
 
 class _Inflater:
@@ -196,8 +241,18 @@ def public_only_transport(backend: httpcore.AsyncNetworkBackend | None = None):
 
 
 class Fetcher:
-    def __init__(self, client: httpx.AsyncClient, settings: Settings):
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        settings: Settings,
+        public_client: httpx.AsyncClient | None = None,
+    ):
+        """`public_client` runs over `public_only_transport()`, for `fetch_resource`'s
+        `public_only`; it is needed only when `client` doesn't (ALLOW_PRIVATE_NETWORKS)."""
+        if public_client is not None:  # all keys share it: it must never keep a cookie
+            public_client.cookies = CookieJar(policy=DefaultCookiePolicy(allowed_domains=()))
         self._client = client
+        self._public_client = public_client or client
         self._settings = settings
         self.sanitize = settings.sanitize_content  # read by callers of extract()
         self._semaphore = asyncio.Semaphore(settings.fetch_concurrency)
@@ -231,40 +286,67 @@ class Fetcher:
         url: str,
         allow: Callable[[str], bool] | None = None,
         headers: dict[str, str] | None = None,
-        max_bytes: int | None = None,
+        budget: ByteBudget | None = None,
+        public_only: bool = False,
+        visit: Callable[[str], None] | None = None,
     ) -> Resource:
         """A file a page asks for while the browser renders it (see render.py), checked like a
-        page: the address on every redirect hop and at connect time, `allow`, the size limit
-        (`max_bytes`, if smaller than FETCH_MAX_BYTES) and FETCH_TIMEOUT. Any content type is
-        read, and an error status is passed on rather than refused: the page's scripts may
-        handle it. Not written to the audit log's `fetches`: render.py records a summary per
-        page. `headers` are the browser's, already filtered by the renderer."""
-        limit = min(self._settings.fetch_max_bytes, max_bytes or self._settings.fetch_max_bytes)
+        page: the address on every redirect hop and at connect time, `allow`, FETCH_MAX_BYTES
+        and FETCH_TIMEOUT. `budget` is what the page's files may still load between them; with
+        none left, the file isn't requested. Any content type is read, and an error status is
+        passed on rather than refused: the page's scripts may handle it. With `public_only`,
+        private addresses are refused even with ALLOW_PRIVATE_NETWORKS. Not written to the audit
+        log's `fetches`: render.py records a summary per page, with the hosts `visit` is told of
+        (each hop's URL, before it is requested). `headers` are the browser's, already filtered by
+        the renderer."""
+        if budget is not None:
+            budget.check()
+        hops = 0
+
+        def on_hop(hop: str) -> None:
+            nonlocal hops
+            hops += 1
+            if visit is not None:
+                visit(hop)
+
         timeout = self._settings.fetch_timeout
         try:
             async with asyncio.timeout(timeout):
-                return await self._follow(
-                    url, allow, headers or {}, partial(self._read_resource, limit=limit)
+                resource = await self._follow(
+                    url,
+                    allow,
+                    partial(self._read_resource, budget=budget),
+                    headers=headers,
+                    public_only=public_only,
+                    visit=on_hop,
                 )
+                resource.redirected = hops > 1
+                return resource
         except TimeoutError:
             raise FetchError(f"timed out after {timeout:g}s") from None
 
     async def _fetch(self, url: str, allow: Callable[[str], bool] | None = None) -> Page:
-        return await self._follow(url, allow, {}, self._read_page)
+        return await self._follow(url, allow, self._read_page)
 
     async def _follow(
         self,
         url: str,
         allow: Callable[[str], bool] | None,
-        headers: dict[str, str],
         read: Callable[[httpx.Response], Awaitable[T]],
+        headers: dict[str, str] | None = None,
+        public_only: bool = False,
+        visit: Callable[[str], None] | None = None,
     ) -> T:
         """GET `url`, following redirects by hand so each hop is checked, and `read` the final
         response while it is open."""
+        client = self._public_client if public_only else self._client
+        headers = headers or {}
         for _ in range(MAX_REDIRECTS + 1):
-            await self._check_url(url, allow)
+            await self._check_url(url, allow, public_only)
+            if visit is not None:
+                visit(url)
             try:
-                async with self._client.stream(
+                async with client.stream(
                     "GET",
                     url,
                     follow_redirects=False,
@@ -280,7 +362,10 @@ class Fetcher:
                         if not location:
                             raise FetchError(f"redirect without location ({resp.status_code})")
                         try:
-                            url = urljoin(url, location)
+                            target = urljoin(url, location)
+                            if _origin(target) != _origin(url):  # as browsers do
+                                headers = _without_credentials(headers)
+                            url = target
                         except ValueError as e:  # e.g. an unclosed IPv6 bracket: http://[x
                             raise FetchError(f"invalid redirect location: {e}") from e
                         # Recorded, never refused: the site wrote this URL, not the agent.
@@ -299,45 +384,80 @@ class Fetcher:
         content_type = content_type.split(";")[0].strip().lower()  # case-insensitive
         if content_type and not content_type.startswith(TEXT_TYPES):
             raise FetchError(f"unsupported content type: {content_type}")
+        public = await self._came_from_public(resp)
         body = await self._read_limited(resp, self._settings.fetch_max_bytes)
         return Page(
             url=str(resp.url),
             html=self._decode(body, content_type, resp),
             content_type=content_type,
+            public=public,
         )
 
-    async def _read_resource(self, resp: httpx.Response, limit: int) -> Resource:
-        body = await self._read_limited(resp, limit)
+    async def _came_from_public(self, resp: httpx.Response) -> bool:
+        """Whether a response is a public site's. It matters with ALLOW_PRIVATE_NETWORKS, when the
+        page is rendered: a public site's scripts mustn't read private ones. Private means the
+        address connected to is, so a DNS answer that changes later can't make a public page pass
+        for a private one, and the URL's host is too (the address may be an HTTP
+        proxy's). Call it before reading the body: the connection, and its address, can be gone
+        after."""
+        if not (self._settings.allow_private_networks and self._settings.browser_url):
+            return True  # nothing private can be fetched, or nothing is rendered
+        stream = resp.extensions.get("network_stream")
+        address = stream.get_extra_info("server_addr") if stream is not None else None
+        if not address or _is_public(address[0]):
+            return True
+        try:
+            ips = await _resolve(resp.url.host, resp.url.port or 0)
+        except (OSError, UnicodeError):
+            return True
+        return all(map(_is_public, ips))
+
+    async def _read_resource(self, resp: httpx.Response, budget: ByteBudget | None) -> Resource:
+        public = await self._came_from_public(resp)
+        body = await self._read_limited(resp, self._settings.fetch_max_bytes, budget)
         headers = [
             (name.lower(), value)
             for name, value in resp.headers.multi_items()
             if name.lower() not in _BODY_HEADERS
         ]
-        return Resource(url=str(resp.url), status=resp.status_code, headers=headers, body=body)
+        return Resource(
+            url=str(resp.url),
+            status=resp.status_code,
+            headers=headers,
+            body=body,
+            public=public,
+        )
 
-    async def _read_limited(self, resp: httpx.Response, limit: int) -> bytes:
-        """The body, refused past `limit` bytes: the limit applies to the body after
-        decompression, and decompression stops as soon as it is passed."""
+    async def _read_limited(
+        self, resp: httpx.Response, limit: int, budget: ByteBudget | None = None
+    ) -> bytes:
+        """The body, refused past `limit` bytes, or once `budget` runs out: both apply to the body
+        after decompression, and decompression stops as soon as either is passed."""
+
+        def count(chunk: bytes, size: int) -> int:
+            if budget is not None:
+                budget.spend(len(chunk))
+            if size + len(chunk) > limit:
+                raise FetchError(TOO_LARGE)
+            return size + len(chunk)
+
         encoding = resp.headers.get("content-encoding", "").lower()
         codings = [c for c in map(str.strip, encoding.split(",")) if c in _WBITS or c in _UNREAD]
         if len(codings) > 1 or (codings and codings[0] in _UNREAD):
             raise FetchError(f"unsupported content encoding: {', '.join(codings)}")
         if resp.is_stream_consumed:  # a body given in memory, as httpx.MockTransport gives it
-            if len(resp.content) > limit:
-                raise FetchError(TOO_LARGE)
+            count(resp.content, 0)
             return resp.content
         inflater = _Inflater(codings[0]) if codings else None
         chunks, size = [], 0
         async for raw in resp.aiter_raw():
-            chunk = inflater.feed(raw, limit - size) if inflater else raw
-            size += len(chunk)
-            if size > limit:
-                raise FetchError(TOO_LARGE)
+            # No await between reading what's left and spending it: other files share the budget.
+            room = limit - size if budget is None else min(limit - size, budget.left)
+            chunk = inflater.feed(raw, room) if inflater else raw
+            size = count(chunk, size)
             chunks.append(chunk)
         if inflater and (rest := inflater.flush()):
-            size += len(rest)
-            if size > limit:
-                raise FetchError(TOO_LARGE)
+            count(rest, size)
             chunks.append(rest)
         return b"".join(chunks)
 
@@ -348,7 +468,9 @@ class Fetcher:
         except charsets.UnsupportedCharset as e:
             raise FetchError(str(e)) from None
 
-    async def _check_url(self, url: str, allow: Callable[[str], bool] | None = None) -> None:
+    async def _check_url(
+        self, url: str, allow: Callable[[str], bool] | None = None, public_only: bool = False
+    ) -> None:
         try:
             parts = urlsplit(url)
             port = parts.port  # ValueError when out of range or not a number
@@ -358,7 +480,7 @@ class Fetcher:
             raise FetchError("only absolute http(s) URLs are supported")
         if allow is not None and not allow(url):
             raise FetchError(BLOCKED)
-        if self._settings.allow_private_networks:
+        if self._settings.allow_private_networks and not public_only:
             return
         try:
             infos = await asyncio.get_running_loop().getaddrinfo(

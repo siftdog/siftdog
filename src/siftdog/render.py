@@ -12,35 +12,42 @@ proxy that leads nowhere (loopback addresses included) and no UDP outside a prox
 `Renderer` refuses a browser whose command line lacks them. In Docker it runs in a container of
 its own, on a network that reaches only the API.
 
+With ALLOW_PRIVATE_NETWORKS, a page from a public address still gets files from public addresses
+only: its scripts could otherwise read an internal service and send what they read to a server of
+their own. A page from a private address may load from both.
+
 A page may load its scripts, stylesheets and data (fetch, XHR), by GET only, at most
-RENDER_MAX_REQUESTS files and MAX_PAGE_BYTES in all, within RENDER_TIMEOUT. Images, media,
-fonts, frames, WebSockets and service workers are refused, and so is every method but GET: a page
-can't make Siftdog send a form or write to an API. Each page gets a new browser context, so no
-cookies or storage carry over from one page to the next. The audit record's `rendered` lists
-each rendered page with the number of files and bytes it loaded, the hosts they came from, and
-what was refused.
+RENDER_MAX_REQUESTS files and MAX_PAGE_BYTES in all (refused files count too), within
+RENDER_TIMEOUT. Images, media, fonts, frames, WebSockets and service workers are refused, and so is
+every method but GET: a page can't make Siftdog send a form or write to an API. Each page gets a
+new browser context, so no cookies or storage carry over from one page to the next. The document
+its scripts leave is refused past FETCH_MAX_BYTES, before it leaves the browser. One request has
+RENDER_BUDGET seconds for all its pages. The audit record's `rendered` lists each rendered page with
+the number of files and bytes it loaded, the hosts contacted for them, and what was refused.
 """
 
 import asyncio
 import contextvars
 import ipaddress
+import json
 import logging
 import re
 import socket
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
 
 from .audit import note_rendered
 from .config import Settings
-from .fetch import BLOCKED, TOO_LARGE, Fetcher, FetchError, Page, Resource
+from .fetch import BLOCKED, ByteBudget, Fetcher, FetchError, Page, Resource
 from .leaks import redact
 from .policy import host_of
 
 if TYPE_CHECKING:
     from playwright.async_api import Browser, Playwright, Request, Route, WebSocketRoute
+    from playwright.async_api import Page as BrowserPage
 
 log = logging.getLogger(__name__)
 
@@ -88,6 +95,14 @@ _NOT_FORWARDED = {
     "if-range",
     "range",
 }
+# The page's URL, and the document as its scripts left it, or null when it is over the
+# limit. Run in an isolated world, where the page can't have replaced what it calls.
+_READ = """(() => {
+  const type = document.doctype ? new XMLSerializer().serializeToString(document.doctype) : '';
+  const html = type + (document.documentElement ? document.documentElement.outerHTML : '');
+  return [document.URL, html.length > %d ? null : html];
+})()"""
+_READ_TRIES = 3  # a page may be moving to another as it is read
 _SCRIPT = re.compile(r"<script\b", re.IGNORECASE)
 _HTML_TYPES = ("text/html", "application/xhtml+xml", "")  # "" is read as HTML by Fetcher too
 
@@ -105,6 +120,31 @@ def needs_rendering(page: Page, text: str) -> bool:
     )
 
 
+class RenderShare:
+    """One request's share of the browser. Its pages queue behind each other rather than behind
+    another request's: it never holds or waits for more than RENDER_CONCURRENCY slots at once, so
+    a long crawl delays another key by about a page. Its time runs from its first rendered page."""
+
+    def __init__(self, settings: Settings):
+        self._budget = settings.render_budget
+        self._deadline: float | None = None
+        self.gate = asyncio.Semaphore(settings.render_concurrency)
+
+    @property
+    def deadline(self) -> float:
+        if self._deadline is None:
+            self._deadline = asyncio.get_running_loop().time() + self._budget
+        return self._deadline
+
+    @property
+    def left(self) -> float:
+        return self.deadline - asyncio.get_running_loop().time()
+
+    @property
+    def error(self) -> str:
+        return f"over RENDER_BUDGET ({self._budget:g}s of rendering for the request)"
+
+
 @dataclass
 class _Load:
     """One page's rendering: what it loaded and what was refused, for the audit record."""
@@ -112,13 +152,29 @@ class _Load:
     page: Page
     allow: Callable[[str], bool] | None
     max_requests: int
+    budget: ByteBudget
+    public_only: bool  # a public site's page has been shown: private addresses are refused
     requests: int = 0  # files fetched for the page
-    bytes: int = 0
     skipped: int = 0  # images, fonts, frames and other files a page's text doesn't need
-    hosts: dict[str, None] = field(default_factory=dict)  # in the order first loaded from
+    hosts: dict[str, None] = field(default_factory=dict)  # contacted, in order, redirects too
     refused: list[dict[str, str]] = field(default_factory=list)
     served: bool = False  # the page itself has been given to the browser
     closed: bool = False
+    tab: "BrowserPage | None" = None
+    status: int = 200  # of the document shown
+    landing: Resource | None = None  # where a page's own redirect led, for the browser to ask for
+    fetches: dict[asyncio.Task, str] = field(default_factory=dict)  # under way, with their URLs
+
+    def visit(self, url: str) -> None:
+        self.hosts.setdefault(host_of(url))
+
+    def close(self) -> None:
+        """Stop what is still loading, and say so: its server was contacted all the same."""
+        self.closed = True
+        for task, url in self.fetches.items():
+            if not task.done():
+                task.cancel()
+                self.refuse(redact(url), "not finished when the page was read")
 
     def refuse(self, url: str, error: str) -> None:
         self.refused.append({"url": url, "error": error})
@@ -128,7 +184,10 @@ class _Load:
         if final_url != self.page.url:
             entry["final_url"] = final_url
         entry.update(
-            requests=self.requests, bytes=self.bytes, hosts=list(self.hosts), skipped=self.skipped
+            requests=self.requests,
+            bytes=self.budget.used,
+            hosts=list(self.hosts),
+            skipped=self.skipped,
         )
         if self.refused:
             entry["refused"] = self.refused[:MAX_LISTED]
@@ -181,20 +240,50 @@ class Renderer:
         browser = await self._connected()
         return f"Chromium {browser.version} {self.where}"
 
-    async def render(self, page: Page, allow: Callable[[str], bool] | None = None) -> Page:
+    def share(self) -> RenderShare:
+        """For one request: pass it to `render` with each of the request's pages."""
+        return RenderShare(self._settings)
+
+    @asynccontextmanager
+    async def _slot(self, share: RenderShare) -> AsyncIterator[None]:
+        async with AsyncExitStack() as held:
+            try:
+                async with asyncio.timeout_at(share.deadline):
+                    await held.enter_async_context(share.gate)
+                    await held.enter_async_context(self._slots)
+            except TimeoutError:
+                raise RenderError(share.error) from None
+            if share.left <= 0:
+                raise RenderError(share.error)
+            yield
+
+    async def render(
+        self,
+        page: Page,
+        allow: Callable[[str], bool] | None = None,
+        share: RenderShare | None = None,
+    ) -> Page:
         """`page` as its scripts leave it. The browser gets the HTML Fetcher read, at page.url,
         and every file it asks for is fetched by Fetcher under `allow` (the key's domain
         rules), outside Fetcher's FETCH_CONCURRENCY slots: PARALLEL_PER_PAGE files at a time
-        for each of RENDER_CONCURRENCY pages. Raises RenderError. Either way, what the page
-        loaded goes in the audit record."""
-        load = _Load(page, allow, self._settings.render_max_requests)
+        for each of RENDER_CONCURRENCY pages. `share` is the request's. Raises RenderError. Either
+        way, what the page loaded goes in the audit record."""
+        share = share or self.share()
+        load = _Load(
+            page,
+            allow,
+            self._settings.render_max_requests,
+            ByteBudget(MAX_PAGE_BYTES),
+            public_only=page.public,
+        )
         final_url, error = page.url, None
         try:
-            async with self._slots:
-                async with asyncio.timeout(self._settings.render_timeout + CLOSE_TIMEOUT):
-                    html, final_url = await self._render(load)
+            async with self._slot(share):
+                timeout = min(self._settings.render_timeout, share.left)
+                async with asyncio.timeout(timeout + CLOSE_TIMEOUT):
+                    html, final_url = await self._render(load, timeout)
         except TimeoutError:
-            error = f"the browser didn't answer within {self._settings.render_timeout:g}s"
+            error = f"the browser didn't answer within {timeout:.3g}s"
             raise RenderError(error) from None
         except RenderError as e:
             error = str(e)
@@ -235,12 +324,11 @@ class Renderer:
             raise
         return browser
 
-    async def _render(self, load: _Load) -> tuple[str, str]:
+    async def _render(self, load: _Load, timeout: float) -> tuple[str, str]:
         from playwright.async_api import Error
         from playwright.async_api import TimeoutError as PlaywrightTimeout
 
         browser = await self._connected()
-        timeout = self._settings.render_timeout
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         # The audit record's lists live in this task's context; Playwright calls the route
@@ -258,7 +346,7 @@ class Renderer:
                 "**/*", lambda route: self._handle(route, load, gate, audit_context)
             )
             await context.route_web_socket("**/*", lambda ws: _refuse_socket(ws, load))
-            tab = await context.new_page()
+            tab = load.tab = await context.new_page()
             context.on("page", _pop_up_closer(tab))  # only the page asked for is read
             try:
                 await tab.goto(load.page.url, wait_until="load", timeout=timeout * 1000)
@@ -267,16 +355,53 @@ class Renderer:
                     await tab.wait_for_load_state("networkidle", timeout=left * 1000)
             except PlaywrightTimeout:
                 pass  # what the page shows by then is what's read
-            html = await tab.content()
+            html, url = await self._read(tab)
             if not load.served:
                 raise RenderError("the browser didn't load the page")
-            return html, tab.url
+            if urlsplit(url).scheme not in ("http", "https"):
+                raise RenderError("the page's scripts left it for one that isn't on the web")
+            if load.status >= 400:  # refused as Fetcher refuses it
+                raise RenderError(
+                    f"the page's scripts moved to one that answers HTTP {load.status}"
+                )
+            return html, url
         except Error as e:
             raise RenderError(_first_line(e)) from None
         finally:
-            load.closed = True
+            load.close()
             with suppress(Error, TimeoutError):  # a browser that stopped answering
                 await asyncio.wait_for(context.close(), CLOSE_TIMEOUT)
+
+    async def _read(self, tab: "BrowserPage") -> tuple[str, str]:
+        """The page's document and URL, read together. Its scripts can make it any size, so
+        it is measured in the browser, and one over FETCH_MAX_BYTES never leaves it."""
+        from playwright.async_api import Error
+
+        limit = self._settings.fetch_max_bytes
+        session = await tab.context.new_cdp_session(tab)
+        for tries_left in reversed(range(_READ_TRIES)):
+            try:
+                frame = (await session.send("Page.getFrameTree"))["frameTree"]["frame"]["id"]
+                world = await session.send("Page.createIsolatedWorld", {"frameId": frame})
+                answer = await session.send(
+                    "Runtime.evaluate",
+                    {
+                        "expression": _READ % limit,
+                        "contextId": world["executionContextId"],
+                        "returnByValue": True,
+                    },
+                )
+                break
+            except Error:
+                if not tries_left:
+                    raise
+                await asyncio.sleep(0.1)
+        if "exceptionDetails" in answer:
+            raise RenderError("the browser couldn't read the page")
+        url, html = answer["result"]["value"]
+        if html is None or len(html.encode("utf-8", errors="replace")) > limit:
+            raise RenderError(f"the rendered page is over FETCH_MAX_BYTES ({limit:,})")
+        return html, url
 
     async def _handle(
         self, route: "Route", load: _Load, gate: asyncio.Semaphore, audit_context
@@ -285,7 +410,11 @@ class Renderer:
 
         request = route.request
         with suppress(Error):  # the page can close while a file is on its way
-            if not load.served and request.is_navigation_request() and _in_main_frame(request):
+            if (
+                not load.served
+                and request.is_navigation_request()
+                and _in_main_frame(request, load)
+            ):
                 load.served = True
                 content_type = load.page.content_type or "text/html"
                 await route.fulfill(
@@ -293,6 +422,12 @@ class Renderer:
                     content_type=f"{content_type}; charset=utf-8",  # Fetcher decoded it
                     body=load.page.html.encode("utf-8", errors="replace"),
                 )
+                return
+            navigation = request.is_navigation_request() and _in_main_frame(request, load)
+            landing = load.landing
+            if navigation and landing is not None and landing.url == request.url:
+                load.landing = None
+                await _show(route, landing, load)
                 return
             refusal = self._refusal(request, load)
             if refusal is not None:
@@ -311,49 +446,57 @@ class Renderer:
                 resource = None
                 if not load.closed:
                     fetch = self._fetch(request.url, headers, load)
-                    resource = await asyncio.create_task(fetch, context=audit_context)
+                    task = asyncio.create_task(fetch, context=audit_context)
+                    load.fetches[task] = request.url
+                    await asyncio.wait({task})  # _Load.close may cancel it
+                    del load.fetches[task]
+                    resource = None if task.cancelled() else task.result()
             if resource is None:
                 await route.abort("failed")
-                return
-            await route.fulfill(
-                status=resource.status, headers=_joined(resource.headers), body=resource.body
-            )
+            elif navigation and resource.redirected:
+                # Given the body as the first URL's answer, the browser would take it for that
+                # URL's page. A redirect it follows isn't intercepted, so it is sent there by a
+                # script, and given what was fetched when it asks.
+                load.landing = resource
+                await route.fulfill(
+                    status=200, content_type="text/html; charset=utf-8", body=_go_to(resource.url)
+                )
+            elif navigation:
+                await _show(route, resource, load)
+            else:
+                await _fulfill(route, resource)
 
     def _refusal(self, request: "Request", load: _Load) -> str | None:
         """None to load the file; "" to skip it (a page's text doesn't need it); otherwise why
         it was refused, for the audit record."""
         if request.resource_type not in LOADS:
             return ""
-        if request.resource_type == "document" and not _in_main_frame(request):
-            return ""  # a frame: its text isn't part of the page's
+        if request.resource_type == "document" and not _in_main_frame(request, load):
+            return ""  # a frame or a pop-up: its text isn't part of the page's
         if request.method != "GET":
             return f"{request.method} request: a page is rendered with GET requests only"
         if load.allow is not None and not load.allow(request.url):
             return BLOCKED
         if load.requests >= load.max_requests:
             return f"over RENDER_MAX_REQUESTS ({load.max_requests} files)"
-        if load.bytes >= MAX_PAGE_BYTES:
-            return f"over {MAX_PAGE_BYTES:,} bytes for the page"
+        if not load.budget.left:
+            return load.budget.error
         return None
 
     async def _fetch(self, url: str, headers: dict[str, str], load: _Load) -> Resource | None:
-        over = f"over {MAX_PAGE_BYTES:,} bytes for the page"
-        left = MAX_PAGE_BYTES - load.bytes
+        # The budget is checked again there: other files may have used it up while this one waited.
         try:
-            resource = await self._fetcher.fetch_resource(
-                url, load.allow, headers=headers, max_bytes=left
+            return await self._fetcher.fetch_resource(
+                url,
+                load.allow,
+                headers=headers,
+                budget=load.budget,
+                public_only=load.public_only,
+                visit=load.visit,
             )
         except FetchError as e:
-            # "response too large" means the page's bytes ran out when they're what stopped it.
-            stopped_by_page = str(e) == TOO_LARGE and left < self._settings.fetch_max_bytes
-            load.refuse(redact(url), over if stopped_by_page else str(e))
+            load.refuse(redact(url), str(e))
             return None
-        if load.bytes + len(resource.body) > MAX_PAGE_BYTES:  # files load six at a time
-            load.refuse(redact(url), over)
-            return None
-        load.bytes += len(resource.body)
-        load.hosts.setdefault(host_of(resource.url))
-        return resource
 
 
 async def check_lockdown(browser: "Browser") -> None:
@@ -425,12 +568,31 @@ async def _by_address(url: str) -> str:
     return urlunsplit(parts._replace(netloc=netloc))
 
 
-def _in_main_frame(request: "Request") -> bool:
+async def _show(route: "Route", document: Resource, load: _Load) -> None:
+    """Give the browser a document the page's scripts moved to."""
+    load.status = document.status
+    load.public_only = load.public_only or document.public
+    await _fulfill(route, document)
+
+
+async def _fulfill(route: "Route", resource: Resource) -> None:
+    await route.fulfill(
+        status=resource.status, headers=_joined(resource.headers), body=resource.body
+    )
+
+
+def _go_to(url: str) -> str:
+    target = json.dumps(url).replace("<", "\\u003c")  # no </script> in it
+    return f"<!doctype html><script>location.replace({target})</script>"
+
+
+def _in_main_frame(request: "Request", load: _Load) -> bool:
+    """Whether it is the page's own document, not a frame's or a pop-up's."""
     from playwright.async_api import Error
 
     try:
-        return request.frame.parent_frame is None
-    except Error:  # a service worker's request has no frame
+        return load.tab is not None and request.frame == load.tab.main_frame
+    except Error:  # a service worker's request has no frame, nor yet has a new pop-up's
         return False
 
 

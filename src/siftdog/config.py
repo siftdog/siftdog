@@ -69,6 +69,9 @@ class Settings(BaseSettings):
     render_timeout: float = 15.0  # seconds for one page, its scripts and data included
     render_concurrency: int = 2  # pages rendered at once
     render_max_requests: int = 100  # files one page may load
+    # Seconds one request may spend rendering, waiting for a free slot included; the rest of its
+    # pages are read from their HTML.
+    render_budget: float = 120.0
 
     # Remove hidden elements and invisible characters from page text and search snippets
     # before they reach the caller (prompt-injection defence); see sanitize.py.
