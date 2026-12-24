@@ -18,8 +18,9 @@ their own. A page from a private address may load from both.
 
 A page may load its scripts, stylesheets and data (fetch, XHR), by GET only, at most
 RENDER_MAX_REQUESTS files and MAX_PAGE_BYTES in all (refused files count too), within
-RENDER_TIMEOUT. Images, media, fonts, frames, WebSockets and service workers are refused, and so is
-every method but GET: a page can't make Siftdog send a form or write to an API. Each page gets a
+RENDER_TIMEOUT, and is given up on after MAX_ASKED requests. Images, media, fonts, frames,
+WebSockets and service workers are refused, and so is every method but GET: a page can't make
+Siftdog send a form or write to an API. Each page gets a
 new browser context, so no cookies or storage carry over from one page to the next. The document
 its scripts leave is refused past FETCH_MAX_BYTES, before it leaves the browser. One request has
 RENDER_BUDGET seconds for all its pages. The audit record's `rendered` lists each rendered page with
@@ -27,6 +28,7 @@ the number of files and bytes it loaded, the hosts contacted for them, and what 
 """
 
 import asyncio
+import base64
 import contextvars
 import ipaddress
 import json
@@ -35,18 +37,28 @@ import re
 import socket
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urldefrag, urlsplit, urlunsplit
+
+import httpx
 
 from .audit import note_rendered
 from .config import Settings
 from .fetch import BLOCKED, ByteBudget, Fetcher, FetchError, Page, Resource, cookies_for
 from .leaks import redact
 from .policy import host_of
+from .search_check import without_userinfo
 
 if TYPE_CHECKING:
-    from playwright.async_api import Browser, Playwright, Request, Route, WebSocketRoute
+    from playwright.async_api import (
+        Browser,
+        BrowserContext,
+        Playwright,
+        Request,
+        Route,
+        WebSocketRoute,
+    )
     from playwright.async_api import Page as BrowserPage
 
 log = logging.getLogger(__name__)
@@ -61,6 +73,8 @@ LOCKDOWN_FLAGS = (
     "--webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--dns-prefetch-disable",
 )
+# Switches that would undo --proxy-server above, whichever comes last.
+UNLOCKING = ("no-proxy-server", "proxy-pac-url", "proxy-auto-detect")
 # Makes the browser show its command line (Browser.getBrowserCommandLine), so it can be checked.
 AUTOMATION_FLAG = "--enable-automation"
 LAUNCH = "launch"  # BROWSER_URL value: start a Chromium here, through Playwright
@@ -70,6 +84,9 @@ MAX_PAGE_BYTES = 20_000_000  # all the files one page loads
 PARALLEL_PER_PAGE = 6  # files one page loads at once
 LOADS = frozenset({"document", "script", "stylesheet", "xhr", "fetch"})  # resource types
 MAX_LISTED = 20  # refused requests listed in a page's audit entry
+# Requests a page may make in all, those refused or skipped included: one that floods the browser
+# with them would keep its slot long past RENDER_TIMEOUT.
+MAX_ASKED = 2000
 CONNECT_TIMEOUT = 10.0  # seconds, to reach the browser at BROWSER_URL
 WAIT_FOR_START = 30.0  # seconds the startup check waits for the browser to come up
 CLOSE_TIMEOUT = 5.0  # seconds past RENDER_TIMEOUT before a stuck browser is given up on
@@ -105,19 +122,24 @@ _READ = """(() => {
 _READ_TRIES = 3  # a page may be moving to another as it is read
 _SCRIPT = re.compile(r"<script\b", re.IGNORECASE)
 _HTML_TYPES = ("text/html", "application/xhtml+xml", "")  # "" is read as HTML by Fetcher too
+# A module's import (or re-export) of an address relative to its own.
+_RELATIVE_IMPORT = re.compile(
+    rb"""(?<![\w$.])(?:import|export)\b[\w\s{},*$]{0,2000}?["']\.{0,2}/"""
+)
 
 
 class RenderError(Exception):
     pass
 
 
+def can_render(page: Page) -> bool:
+    """Whether a page is HTML: a browser shows plain text and XML in a page of its own making."""
+    return page.content_type in _HTML_TYPES
+
+
 def needs_rendering(page: Page, text: str) -> bool:
     """Whether render_js "auto" renders a page: HTML with scripts, whose HTML gave little text."""
-    return (
-        page.content_type in _HTML_TYPES
-        and len(text) < AUTO_BELOW
-        and _SCRIPT.search(page.html) is not None
-    )
+    return can_render(page) and len(text) < AUTO_BELOW and _SCRIPT.search(page.html) is not None
 
 
 class RenderShare:
@@ -157,12 +179,16 @@ class _Load:
     requests: int = 0  # files fetched for the page
     skipped: int = 0  # images, fonts, frames and other files a page's text doesn't need
     hosts: dict[str, None] = field(default_factory=dict)  # contacted, in order, redirects too
-    refused: list[dict[str, str]] = field(default_factory=list)
+    refused: list[dict[str, str]] = field(default_factory=list)  # the first MAX_LISTED
+    refused_more: int = 0
+    asked: int = 0  # every request the page made, whatever came of it
     served: bool = False  # the page itself has been given to the browser
     closed: bool = False
     tab: "BrowserPage | None" = None
     status: int = 200  # of the document shown
     landing: Resource | None = None  # where a page's own redirect led, for the browser to ask for
+    # Modules fetched through a redirect, by the address they ended at (see _module_at).
+    modules: dict[str, Resource] = field(default_factory=dict)
     fetches: dict[asyncio.Task, str] = field(default_factory=dict)  # under way, with their URLs
 
     def visit(self, url: str) -> None:
@@ -174,10 +200,13 @@ class _Load:
         for task, url in self.fetches.items():
             if not task.done():
                 task.cancel()
-                self.refuse(redact(url), "not finished when the page was read")
+                self.refuse(url, "not finished when the page was read")
 
     def refuse(self, url: str, error: str) -> None:
-        self.refused.append({"url": url, "error": error})
+        if len(self.refused) < MAX_LISTED:  # redacting takes time: only for those listed
+            self.refused.append({"url": redact(url), "error": error})
+        else:
+            self.refused_more += 1
 
     def entry(self, final_url: str, error: str | None) -> dict[str, Any]:
         entry: dict[str, Any] = {"url": self.page.url, "outcome": "error" if error else "ok"}
@@ -190,16 +219,17 @@ class _Load:
             skipped=self.skipped,
         )
         if self.refused:
-            entry["refused"] = self.refused[:MAX_LISTED]
-            if len(self.refused) > MAX_LISTED:
-                entry["refused_more"] = len(self.refused) - MAX_LISTED
+            entry["refused"] = list(self.refused)
+            if self.refused_more:
+                entry["refused_more"] = self.refused_more
         if error:
             entry["error"] = error
         return entry
 
 
 class Renderer:
-    """Renders pages in one Chromium, connected on first use and again if it goes away. Made by
+    """Renders pages in one Chromium, connected on first use and again if it goes away, as is
+    Playwright's helper process, which talks to it. Made by
     `Renderer.open`, which needs Playwright (`pip install 'siftdog[browser]'`)."""
 
     def __init__(self, settings: Settings, fetcher: Fetcher, playwright: "Playwright"):
@@ -215,12 +245,12 @@ class Renderer:
     async def open(cls, settings: Settings, fetcher: Fetcher) -> AsyncIterator["Renderer"]:
         from playwright.async_api import async_playwright
 
-        async with async_playwright() as playwright:
-            renderer = cls(settings, fetcher, playwright)
-            try:
-                yield renderer
-            finally:
-                await renderer.close()
+        renderer = cls(settings, fetcher, await async_playwright().start())
+        try:
+            yield renderer
+        finally:
+            await renderer.close()
+            await renderer._playwright.stop()
 
     async def close(self) -> None:
         from playwright.async_api import Error
@@ -233,7 +263,7 @@ class Renderer:
     @property
     def where(self) -> str:
         url = self._settings.browser_url
-        return "started here" if url == LAUNCH else f"at {url}"
+        return "started here" if url == LAUNCH else f"at {shown_address(url)}"
 
     async def check(self) -> str:
         """Connect now, rather than at the first page: the browser's version, or RenderError."""
@@ -303,23 +333,61 @@ class Renderer:
                 self._browser = await self._connect()
             return self._browser
 
+    async def _new_context(self) -> "BrowserContext":
+        """A context for one page, in a new connection if the last has gone."""
+        from playwright.async_api import Error
+
+        for last_try in (False, True):
+            browser = await self._connected()
+            try:
+                return await browser.new_context(
+                    service_workers="block", user_agent=self._settings.user_agent
+                )
+            except Error as e:
+                # is_connected() still says yes when Playwright's helper process has died.
+                if _gone(e) and self._browser is browser:
+                    self._browser = None
+                if last_try or not _gone(e):
+                    raise RenderError(_first_line(e)) from None
+        raise AssertionError("unreachable")
+
+    async def _open_browser(self) -> "Browser":
+        url = self._settings.browser_url
+        if url == LAUNCH:
+            return await self._playwright.chromium.launch(
+                args=[*LOCKDOWN_FLAGS, AUTOMATION_FLAG], chromium_sandbox=True
+            )
+        endpoint, headers = await _endpoint(url)
+        return await self._playwright.chromium.connect_over_cdp(
+            endpoint, headers=headers, timeout=CONNECT_TIMEOUT * 1000
+        )
+
+    async def _restart_playwright(self) -> None:
+        from playwright.async_api import Error, async_playwright
+
+        old, self._playwright = self._playwright, await async_playwright().start()
+        with suppress(Error, OSError):
+            await old.stop()
+
     async def _connect(self) -> "Browser":
         from playwright.async_api import Error
 
         url = self._settings.browser_url
         try:
-            if url == LAUNCH:
-                browser = await self._playwright.chromium.launch(
-                    args=[*LOCKDOWN_FLAGS, AUTOMATION_FLAG], chromium_sandbox=True
-                )
-            else:
-                browser = await self._playwright.chromium.connect_over_cdp(
-                    await _by_address(url), timeout=CONNECT_TIMEOUT * 1000
-                )
-        except (Error, OSError) as e:
+            try:
+                browser = await self._open_browser()
+            except Error as e:
+                if not _gone(e):
+                    raise
+                await self._restart_playwright()  # its helper process has died
+                browser = await self._open_browser()
+        except (Error, OSError, httpx.HTTPError, httpx.InvalidURL, ValueError) as e:
             if url == LAUNCH and "sandbox" in str(e).lower():
                 raise RenderError(NO_SANDBOX) from None
-            raise RenderError(f"can't reach the browser {self.where}: {_first_line(e)}") from None
+            reason = _first_line(e)
+            if query := urlsplit(url).query:  # it may hold a token
+                reason = reason.replace(query, "...")
+            raise RenderError(f"can't reach the browser {self.where}: {reason}") from None
         try:
             await check_lockdown(browser)
         except BaseException as e:
@@ -335,19 +403,13 @@ class Renderer:
         from playwright.async_api import Error
         from playwright.async_api import TimeoutError as PlaywrightTimeout
 
-        browser = await self._connected()
+        context = await self._new_context()
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         # The audit record's lists live in this task's context; Playwright calls the route
         # handler from tasks of its own, so the fetches it makes run in a copy of this one.
         audit_context = contextvars.copy_context()
         gate = asyncio.Semaphore(PARALLEL_PER_PAGE)
-        try:
-            context = await browser.new_context(
-                service_workers="block", user_agent=self._settings.user_agent
-            )
-        except Error as e:
-            raise RenderError(_first_line(e)) from None
         try:
             await context.route(
                 "**/*", lambda route: self._handle(route, load, gate, audit_context)
@@ -373,6 +435,8 @@ class Renderer:
                 )
             return html, url
         except Error as e:
+            if load.asked > MAX_ASKED:
+                raise RenderError(f"the page made over {MAX_ASKED:,} requests") from None
             raise RenderError(_first_line(e)) from None
         finally:
             load.close()
@@ -416,6 +480,12 @@ class Renderer:
         from playwright.async_api import Error
 
         request = route.request
+        load.asked += 1
+        if load.asked > MAX_ASKED:
+            if load.asked == MAX_ASKED + 1 and load.tab is not None:
+                with suppress(Error):
+                    await load.tab.close()
+            return  # nothing is left to answer
         with suppress(Error):  # the page can close while a file is on its way
             if (
                 not load.served
@@ -435,14 +505,19 @@ class Renderer:
                 return
             navigation = request.is_navigation_request() and _in_main_frame(request, load)
             landing = load.landing
-            if navigation and landing is not None and landing.url == request.url:
+            if navigation and landing is not None:
                 load.landing = None
-                await _show(route, landing, load)
+                if _same_address(landing.url, request.url):
+                    await _show(route, landing, load)
+                    return
+            module = load.modules.get(request.url) if request.resource_type == "script" else None
+            if module is not None:
+                await _fulfill(route, module)
                 return
             refusal = self._refusal(request, load)
             if refusal is not None:
                 if refusal:
-                    load.refuse(redact(request.url), refusal)
+                    load.refuse(request.url, refusal)
                 else:
                     load.skipped += 1
                 await route.abort("blockedbyclient")
@@ -474,6 +549,13 @@ class Renderer:
                 await route.fulfill(status=200, headers=headers, body=_go_to(resource.url))
             elif navigation:
                 await _show(route, resource, load)
+            elif (
+                resource.redirected
+                and request.resource_type == "script"
+                and _RELATIVE_IMPORT.search(resource.body)
+            ):
+                load.modules[resource.url] = resource
+                await _fulfill(route, _module_at(resource))
             else:
                 await _fulfill(route, resource)
 
@@ -506,13 +588,14 @@ class Renderer:
                 visit=load.visit,
             )
         except FetchError as e:
-            load.refuse(redact(url), str(e))
+            load.refuse(url, str(e))
             return None
 
 
 async def check_lockdown(browser: "Browser") -> None:
     """Refuse a browser that could open connections of its own: one started without
-    LOCKDOWN_FLAGS, or without AUTOMATION_FLAG, which shows the command line to check."""
+    LOCKDOWN_FLAGS (or with switches that undo them), or without AUTOMATION_FLAG, which shows the
+    command line to check."""
     from playwright.async_api import Error
 
     session = await browser.new_browser_cdp_session()
@@ -526,11 +609,32 @@ async def check_lockdown(browser: "Browser") -> None:
     finally:
         with suppress(Error):
             await session.detach()
-    if missing := [flag for flag in LOCKDOWN_FLAGS if flag not in arguments]:
+    given = _switches(arguments)
+    if undone := [name for name in UNLOCKING if name in given]:
+        raise RenderError(
+            "the browser could open connections of its own, so Siftdog won't use it: start it "
+            "without " + " ".join(f"--{name}" for name in undone)
+        )
+    if missing := [
+        flag for flag in LOCKDOWN_FLAGS if not _switches([flag]).items() <= given.items()
+    ]:
         raise RenderError(
             "the browser could open connections of its own, so Siftdog won't use it: start it "
             "with " + " ".join(f"'{flag}'" for flag in missing)
         )
+
+
+def _switches(arguments: list[str]) -> dict[str, str]:
+    """A command line's switches as Chromium reads them: the last of a name counts, one dash or
+    two, and none after a bare "--"."""
+    switches = {}
+    for argument in arguments:
+        if argument == "--":
+            break
+        if argument.startswith("-"):
+            name, _, value = argument.removeprefix("-").removeprefix("-").partition("=")
+            switches[name] = value
+    return switches
 
 
 async def check_browser(
@@ -558,6 +662,40 @@ async def check_browser(
         except Exception as e:  # a startup check must never take the server down
             log.warning("browser check: failed to run (%s)", type(e).__name__)
             return
+
+
+def shown_address(url: str) -> str:
+    """BROWSER_URL for the log: without a password, or a query, which may hold a token."""
+    return urlunsplit(urlsplit(without_userinfo(url))._replace(query="", fragment=""))
+
+
+async def _endpoint(
+    url: str, client: httpx.AsyncClient | None = None
+) -> tuple[str, dict[str, str]]:
+    """What Playwright connects to for BROWSER_URL, and the headers to send. It takes no password
+    in the URL, so that goes in a header. Chromium itself has no TLS: https is a proxy's, which is
+    asked by its name, for its certificate. Chromium, not knowing of it, gives a ws:// address to
+    go on with, so that is made the proxy's."""
+    parts = urlsplit(url)
+    headers = {}
+    if parts.username is not None or parts.password is not None:
+        login = f"{unquote(parts.username or '')}:{unquote(parts.password or '')}"
+        headers["Authorization"] = f"Basic {base64.b64encode(login.encode()).decode()}"
+    url = without_userinfo(url)
+    if parts.scheme == "wss":
+        return url, headers
+    if parts.scheme != "https":
+        return await _by_address(url), headers
+    version = urlunsplit(
+        urlsplit(url)._replace(path=f"{parts.path.rstrip('/')}/json/version", fragment="")
+    )
+    async with client or httpx.AsyncClient(timeout=CONNECT_TIMEOUT) as c:
+        answer = (await c.get(version, headers=headers)).raise_for_status().json()
+    socket_url = answer.get("webSocketDebuggerUrl") if isinstance(answer, dict) else None
+    if not isinstance(socket_url, str):
+        raise ValueError("it doesn't answer as a DevTools endpoint")
+    netloc = urlsplit(url).netloc
+    return urlunsplit(urlsplit(socket_url)._replace(scheme="wss", netloc=netloc)), headers
 
 
 async def _by_address(url: str) -> str:
@@ -592,6 +730,29 @@ async def _fulfill(route: "Route", resource: Resource) -> None:
     cookies = cookies_for(route.request.url, resource.set_cookies)
     headers = [*resource.headers, *(("set-cookie", cookie) for cookie in cookies)]
     await route.fulfill(status=resource.status, headers=_joined(headers), body=resource.body)
+
+
+def _same_address(ours: str, browsers: str) -> bool:
+    """Whether two spellings of a URL ask for the same thing: httpx and Chromium don't escape the
+    same characters, and the browser leaves the fragment out."""
+
+    def spelled(url: str) -> str:
+        return quote(urldefrag(url)[0], safe="%/:?#[]@!$&()*+,;=~")
+
+    return spelled(ours) == spelled(browsers)
+
+
+def _module_at(module: Resource) -> Resource:
+    """In place of a module that a redirect led to, one that passes it on from the address it is
+    at. Given as the first URL's answer, its own relative imports would be looked for there."""
+    at = json.dumps(module.url)
+    body = f"import * as m from {at};export * from {at};export default m.default;"
+    return replace(module, headers=[("content-type", "text/javascript")], body=body.encode())
+
+
+def _gone(e: BaseException) -> bool:
+    """Whether an error of Playwright's says the browser, or its own helper process, has gone."""
+    return "has been closed" in str(e) or "Connection closed" in str(e)
 
 
 def _go_to(url: str) -> str:
@@ -632,7 +793,7 @@ def _joined(headers: list[tuple[str, str]]) -> dict[str, str]:
 async def _refuse_socket(ws: "WebSocketRoute", load: _Load) -> None:
     from playwright.async_api import Error
 
-    load.refuse(redact(ws.url), "WebSockets aren't opened for a page")
+    load.refuse(ws.url, "WebSockets aren't opened for a page")
     with suppress(Error):
         await ws.close()
 
