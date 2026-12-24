@@ -113,7 +113,7 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}${{ matrix.suffix }}
-          # The default (latest=auto) tags every stable semver tag `latest`; the last step does.
+          # The default (latest=auto) tags every stable semver tag `latest`; docker-latest does.
           flavor: |
             latest=false
           tags: |
@@ -157,10 +157,27 @@ jobs:
         with:
           name: sbom${{ matrix.suffix }}
           path: siftdog${{ matrix.suffix }}-image.spdx.json
+
+  docker-latest:
+    # After both images: a failed build of one must leave `latest` of the other alone, or the
+    # Compose files' `latest` would be two versions.
+    needs: docker
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       # `latest` follows the highest stable version, so a patch to an older line (v0.4.2 after
       # v0.5.0) doesn't roll it back; pre-releases (v0.6.0-rc1) never match. Checked after the
       # build, seconds before retagging: a newer release tagged meanwhile is seen, and one tagged
-      # later retags after this job (its own build comes first).
+      # later retags after this job (its own builds come first).
       - name: Point latest at this version if it is the highest stable one
         run: |
           refs=$(git ls-remote --tags --refs origin)
@@ -171,11 +188,13 @@ jobs:
             echo "Leaving latest alone: $GITHUB_REF_NAME is not the highest stable version."
             exit 0
           fi
-          image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')$SUFFIX"
-          docker buildx imagetools create --tag "$image:latest" "$image:${GITHUB_REF_NAME#v}"
+          image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          for name in "$image" "$image-browser"; do
+            docker buildx imagetools create --tag "$name:latest" "$name:${GITHUB_REF_NAME#v}"
+          done
 
   github-release:
-    needs: [pypi, docker]
+    needs: [pypi, docker-latest]
     runs-on: ubuntu-latest
     permissions:
       contents: write

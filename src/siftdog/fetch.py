@@ -127,8 +127,15 @@ def _origin(url: str) -> tuple[str, str | None, int | None]:
     return parts.scheme, parts.hostname, parts.port or _PORTS.get(parts.scheme)
 
 
-def _without_credentials(headers: dict[str, str]) -> dict[str, str]:
-    return {name: value for name, value in headers.items() if name.lower() not in _CREDENTIALS}
+def _credentials_left(headers: dict[str, str], url: str, target: str) -> dict[str, str]:
+    """`headers` for a redirect from `url` to `target`, as browsers send them: a login stays with
+    its origin, and cookies with their host, but not from https to http (some are for https
+    only, and the header doesn't say which)."""
+    (scheme, host, _), (to_scheme, to_host, _) = _origin(url), _origin(target)
+    drop = set() if _origin(url) == _origin(target) else set(_CREDENTIALS)
+    if host == to_host and (scheme, to_scheme) != ("https", "http"):
+        drop.discard("cookie")
+    return {name: value for name, value in headers.items() if name.lower() not in drop}
 
 
 def _join_cookies(browser: str, ours: str) -> str:
@@ -437,8 +444,7 @@ class Fetcher:
                             raise FetchError(f"redirect without location ({resp.status_code})")
                         try:
                             target = urljoin(url, location)
-                            if _origin(target) != _origin(url):  # as browsers do
-                                headers = _without_credentials(headers)
+                            headers = _credentials_left(headers, url, target)
                             url = target
                         except ValueError as e:  # e.g. an unclosed IPv6 bracket: http://[x
                             raise FetchError(f"invalid redirect location: {e}") from e

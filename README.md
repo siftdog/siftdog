@@ -736,7 +736,8 @@ their HTML as before, at the same speed. The Docker Compose files include the br
 every page (for an app that shows some text before loading the rest), or `false` to never render.
 The MCP tools take it as an optional `render_js` argument. With `"auto"`, a rendered page keeps
 whichever reading has more text; with `true`, the rendered one unless it's empty. A page the
-browser can't render keeps its HTML's text.
+browser can't render keeps its HTML's text. Plain text and XML files are never rendered. A crawl
+follows the links a rendered page has, even when it keeps the HTML's text.
 
 **The browser can't reach the network itself.** Siftdog intercepts every request a page makes and
 fetches it with the same checks as any page: public addresses only, checked on every redirect and
@@ -755,6 +756,7 @@ What a rendered page may load:
   send a form or write to an API. Apps that load their content with `POST`, such as some search
   and GraphQL apps, stay empty.
 - At most `RENDER_MAX_REQUESTS` files (100) and 20 MB, within `RENDER_TIMEOUT` (15 seconds).
+  A page that makes over 2,000 requests, refused ones included, keeps its HTML's text.
 - A document of at most `FETCH_MAX_BYTES` once its scripts have run: past that, its HTML's text is
   returned.
 - No images, fonts, media, frames, WebSockets or service workers.
@@ -785,6 +787,11 @@ BROWSER_URL=launch siftdog
 A Chromium started this way runs with its sandbox. On Ubuntu 23.10 and later, AppArmor can keep
 the sandbox from starting; Siftdog then says so and reads pages from their HTML. Use the browser
 image there.
+
+`BROWSER_URL` can hold a login (`http://user:password@host:9222`) and can be `https`, for a browser
+behind a reverse proxy. Chromium answers only to an IP address or `localhost`, so such a proxy has to
+set the `Host` header it passes on to one of them. Siftdog's log leaves out the login, and anything
+after a `?`.
 
 ## Configuration
 

@@ -8,6 +8,7 @@ already running, such as docker/browser's image in CI. Either way they stay offl
 and file comes from httpx.MockTransport."""
 
 import asyncio
+import base64
 import gzip
 import json
 import os
@@ -39,18 +40,23 @@ from siftdog.fetch import (
 )
 from siftdog.mcp_server import build_mcp
 from siftdog.models import CrawlRequest, ExtractRequest
-from siftdog.operations import OperationError, run_crawl, run_extract
-from siftdog.policy import PolicyError, parse_policy
+from siftdog.operations import OperationError, read_page, run_crawl, run_extract
+from siftdog.policy import UNRESTRICTED, PolicyError, parse_policy
 from siftdog.render import (
     AUTOMATION_FLAG,
     LOCKDOWN_FLAGS,
+    MAX_LISTED,
     Renderer,
     RenderError,
+    _endpoint,
     _forwarded,
     _joined,
+    _Load,
+    _same_address,
     check_browser,
     check_lockdown,
     needs_rendering,
+    shown_address,
 )
 from siftdog.search import SearchService
 
@@ -186,6 +192,24 @@ async def test_crawl_renders_pages_and_follows_the_links_their_scripts_wrote():
     assert [r.url for r in resp.results] == [APP, "https://docs.example.com/usage"]
     assert APP_TEXT in resp.results[0].raw_content
     assert renderer.calls == [APP]  # the docs page has text enough
+
+
+async def test_crawl_follows_a_rendered_pages_links_when_its_html_had_more_text():
+    links = '<html><body><a href="https://docs.example.com/usage">Usage</a></body></html>'
+    req = CrawlRequest(url=APP, max_depth=1, allow_external=True)
+    svc = make_service(FakeRenderer(pages={APP: links}))
+    resp = await run_crawl(svc, Settings(_env_file=None), req)
+    assert [r.url for r in resp.results] == [APP, "https://docs.example.com/usage"]
+    assert resp.results[0].raw_content == "Loading..."
+
+
+@pytest.mark.parametrize("content_type", ["text/plain", "application/xml"])
+async def test_files_that_arent_html_are_never_rendered(content_type):
+    renderer = FakeRenderer()
+    svc = make_service(renderer)
+    page = Page(url=APP, html="a\n\n  <b> c", content_type=content_type)
+    await read_page(svc, page, UNRESTRICTED, True, fmt="text", advanced=False)
+    assert renderer.calls == []
 
 
 async def test_crawl_with_render_js_true_needs_a_browser():
@@ -349,6 +373,28 @@ async def test_a_resource_is_fetched_as_siftdog_with_the_pages_headers():
     assert seen["user-agent"] == "siftdog-test"
     assert seen["x-requested-with"] == "XMLHttpRequest"
     assert "content-encoding" not in dict(resource.headers)  # the body is given decompressed
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "kept"),
+    [
+        ("http://a.example.com/", "https://a.example.com/x", ("s=1", None)),
+        ("https://a.example.com/", "https://a.example.com:8443/x", ("s=1", None)),
+        ("https://a.example.com/", "http://a.example.com/x", (None, None)),  # maybe a Secure one
+        ("https://a.example.com/", "https://b.example.com/x", (None, None)),
+    ],
+)
+async def test_cookies_stay_with_their_host_when_a_file_redirects(start, end, kept):
+    def handler(request):
+        if str(request.url) == start:
+            return httpx.Response(302, headers={"location": end})
+        sent.append((request.headers.get("cookie"), request.headers.get("authorization")))
+        return httpx.Response(200, text="ok")
+
+    sent = []
+    headers = {"cookie": "s=1", "authorization": "Bearer t"}
+    await resource_fetcher(handler).fetch_resource(start, headers=headers)
+    assert sent == [kept]
 
 
 async def test_login_headers_stay_with_the_site_they_were_sent_to():
@@ -620,7 +666,7 @@ async def test_a_browser_that_goes_away_while_connecting_is_a_render_error():
     class Chromium:
         browser = Gone()
 
-        async def connect_over_cdp(self, url, timeout):
+        async def connect_over_cdp(self, url, headers, timeout):
             return self.browser
 
     class FakePlaywright:
@@ -684,10 +730,96 @@ def test_rendering_needs_playwright(monkeypatch):
         ("", "off, pages are read from their HTML (set BROWSER_URL to turn it on)"),
         ("launch", "a Chromium started here, for pages whose HTML has little text"),
         ("http://u:p@browser:9222", "the browser at http://browser:9222, for pages whose"),
+        ("wss://browser.example/?token=t", "the browser at wss://browser.example/, for pages"),
     ],
 )
 def test_startup_message_says_how_pages_are_rendered(url, said):
     assert said in cli.describe_rendering(Settings(_env_file=None, browser_url=url))
+
+
+async def test_browser_urls_login_goes_in_a_header_and_never_in_the_log():
+    url = "http://user:p%40ss@127.0.0.1:9222"
+    endpoint, headers = await _endpoint(url)
+    assert endpoint == "http://127.0.0.1:9222"
+    assert headers == {"Authorization": "Basic " + base64.b64encode(b"user:p@ss").decode()}
+    assert shown_address(url) == "http://127.0.0.1:9222"
+    assert shown_address("wss://b.example/x?token=t") == "wss://b.example/x"
+    renderer = Renderer(Settings(_env_file=None, browser_url=url), None, None)
+    assert renderer.where == "at http://127.0.0.1:9222"
+
+
+async def test_a_browser_behind_https_is_asked_by_name_and_reached_over_tls():
+    asked = []
+
+    def handler(request):
+        asked.append((str(request.url), request.headers.get("authorization")))
+        socket_url = "ws://localhost/devtools/browser/1"
+        return httpx.Response(200, json={"webSocketDebuggerUrl": socket_url})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    endpoint, headers = await _endpoint("https://u:p@browser.example:8443", client)
+    assert endpoint == "wss://browser.example:8443/devtools/browser/1"
+    assert asked == [("https://browser.example:8443/json/version", headers["Authorization"])]
+
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, json=[]))
+    )
+    with pytest.raises(ValueError, match="DevTools"):
+        await _endpoint("https://browser.example", client)
+
+
+class CommandLine:
+    """A browser started with `arguments`."""
+
+    def __init__(self, *arguments):
+        self.arguments = ["/opt/chromium", *arguments]
+
+    async def new_browser_cdp_session(self):
+        return self
+
+    async def send(self, method):
+        return {"arguments": self.arguments}
+
+    async def detach(self):
+        pass
+
+
+@pytest.mark.parametrize(
+    ("extra", "refused"),
+    [
+        ((), None),
+        (("about:blank", "--", "--no-proxy-server"), None),  # not a switch after "--"
+        (("--proxy-server=http://10.0.0.1:3128",), "with '--proxy-server=http://127.0.0.1:9'"),
+        (("--host-resolver-rules=",), "with '--host-resolver-rules="),
+        (("--no-proxy-server",), "without --no-proxy-server"),
+        (("-proxy-pac-url=http://10.0.0.1/",), "without --proxy-pac-url"),
+    ],
+)
+async def test_a_flag_undone_later_on_the_command_line_is_missing(extra, refused):
+    pytest.importorskip("playwright")
+    browser = CommandLine(*LOCKDOWN_FLAGS, *extra)
+    if refused is None:
+        await check_lockdown(browser)
+    else:
+        with pytest.raises(RenderError, match=re.escape(refused)):
+            await check_lockdown(browser)
+
+
+def test_only_the_refused_files_listed_are_redacted(monkeypatch):
+    """A page can ask for any number: redacting is slow, and would hold up every request."""
+    redacted = []
+    monkeypatch.setattr(render_module, "redact", lambda url: redacted.append(url) or url)
+    load = _Load(blank("a"), None, 100, ByteBudget(1), public_only=True)
+    for i in range(500):
+        load.refuse(f"https://a.example/{i}", "no")
+    entry = load.entry("https://a.example/", None)
+    assert len(redacted) == len(entry["refused"]) == MAX_LISTED
+    assert entry["refused_more"] == 500 - MAX_LISTED
+
+
+def test_a_url_is_the_same_however_it_is_escaped():
+    assert _same_address("https://a.example/p?q=it's|x#top", "https://a.example/p?q=it%27s|x")
+    assert not _same_address("https://a.example/p?q=1", "https://a.example/p?q=2")
 
 
 class CheckedRenderer:
@@ -1115,6 +1247,80 @@ async def test_a_page_that_moves_through_a_redirect_has_the_url_it_ended_at():
     assert "Moved here" in page.html
     assert entry["hosts"] == ["app.example.test", "other.example.test"]
     assert entry["requests"] == 1  # what the redirect led to isn't fetched twice
+
+
+@needs_browser
+async def test_a_page_that_moves_to_part_of_a_page_isnt_fetched_twice():
+    asked = []
+
+    def handler(request):
+        asked.append(request.url.path)
+        if request.url.path == "/go":
+            return httpx.Response(302, headers={"location": "/end?q=it's#part"})
+        script = "" if request.url.path == "/end" else "<script>location = '/go'</script>"
+        return httpx.Response(200, html=f"<p>Text</p>{script}")
+
+    page, _ = await render_with(handler)
+    assert page.url.endswith("#part")
+    assert asked == ["/", "/go", "/end"]
+
+
+@needs_browser
+@pytest.mark.parametrize("host", ["https://app.example.test", "https://cdn.example.test"])
+async def test_a_module_reached_through_a_redirect_finds_its_own_imports(host):
+    script = {"content-type": "text/javascript"}
+    asked = []
+
+    def handler(request):
+        url = str(request.url)
+        asked.append(url)
+        if url.endswith("/lib"):
+            return httpx.Response(302, headers={"location": f"{host}/lib@1/dist/index.js"})
+        if url == f"{host}/lib@1/dist/index.js":
+            body = "import{word}from'./word.js';export const text=word;export default 'by default';"
+            return httpx.Response(200, text=body, headers=script)
+        if url == f"{host}/lib@1/dist/word.js":
+            return httpx.Response(200, text="export const word = 'Imported';", headers=script)
+        body = """<div id=root></div><script type=module>import other, {text} from '/lib';
+          document.getElementById('root').textContent = text + ' ' + other;</script>"""
+        return httpx.Response(200, html=body)
+
+    page, entry = await render_with(handler)
+    assert "Imported by default</div>" in page.html
+    assert len(asked) == 4 and entry["requests"] == 2  # nothing twice
+
+
+@needs_browser
+async def test_a_page_that_floods_the_browser_with_requests_is_given_up_on():
+    script = """setInterval(() => { for (let i = 0; i < 300; i++)
+      fetch('/x' + 'a'.repeat(5000) + i, {method: 'POST'}).catch(() => {}); }, 5);"""
+    async with rendering(app(script=script)) as (fetcher, renderer):
+        page = await fetcher.fetch(SITE)
+        start = asyncio.get_running_loop().time()
+        with pytest.raises(RenderError, match="over 2,000 requests"):
+            await renderer.render(page)
+        assert asyncio.get_running_loop().time() - start < 15  # RENDER_TIMEOUT
+        page.html = "<p>Next</p>"
+        assert "Next" in (await renderer.render(page)).html
+
+
+@needs_browser
+async def test_rendering_goes_on_after_playwrights_helper_process_dies(monkeypatch):
+    started, start = [], asyncio.create_subprocess_exec
+
+    async def noted(*args, **kwargs):
+        started.append(await start(*args, **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", noted)
+    async with rendering(app()) as (fetcher, renderer):
+        await render(renderer, fetcher)
+        started[0].kill()
+        await started[0].wait()
+        await asyncio.sleep(0.2)  # for Playwright to notice
+        page, _ = await render(renderer, fetcher)
+    assert ARTICLE["title"] in page.html
+    assert len(started) == 2
 
 
 @needs_browser

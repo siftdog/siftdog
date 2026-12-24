@@ -33,7 +33,7 @@ from .models import (
 )
 from .policy import UNRESTRICTED, Policy, host_of, request_domains
 from .providers import ProviderError
-from .render import RenderError, RenderShare, needs_rendering
+from .render import RenderError, RenderShare, can_render, needs_rendering
 from .search import SearchService
 
 log = logging.getLogger(__name__)
@@ -112,7 +112,8 @@ async def read_page(
     """The page's text, read from its HTML, or from the browser (see render.py) when render_js
     is true, or "auto" and the HTML gave little text and the page has scripts. Rendered, the
     page keeps whichever reading has more text ("auto"; true keeps the rendered one if it has
-    any). A page the browser can't render keeps its HTML's text. `share` is the request's part of
+    any). A page the browser can't render keeps its HTML's text; plain text and XML aren't
+    rendered. `share` is the request's part of
     the browser's time, the same for all its pages."""
 
     def read(p: Page) -> Document:
@@ -121,7 +122,8 @@ async def read_page(
     doc = await asyncio.to_thread(read, page)
     renderer = service.renderer if policy.allow_rendering else None
     if renderer is not None and (
-        render_js is True or (render_js == "auto" and needs_rendering(page, doc.content))
+        (render_js is True and can_render(page))
+        or (render_js == "auto" and needs_rendering(page, doc.content))
     ):
         try:
             rendered = await asyncio.to_thread(
@@ -133,6 +135,8 @@ async def read_page(
             keep = len(rendered.content) > len(doc.content)
             if keep or (render_js is True and rendered.content):
                 doc = rendered
+            else:  # /crawl follows the links it wrote all the same, on a page of little else
+                doc.links = list(dict.fromkeys([*doc.links, *rendered.links]))
     doc.note_sanitized()
     return doc
 

@@ -21,7 +21,7 @@ from .config import Settings, get_settings
 from .keys import KeyStoreError
 from .mcp_server import build_mcp
 from .policy import PolicyError, PolicySet
-from .render import LAUNCH
+from .render import LAUNCH, shown_address
 from .search_check import without_userinfo
 from .signing import (
     Heads,
@@ -223,7 +223,7 @@ def describe_rendering(settings: Settings) -> str:
     if settings.browser_url == LAUNCH:
         where = "a Chromium started here"
     else:
-        where = f"the browser at {without_userinfo(settings.browser_url)}"
+        where = f"the browser at {shown_address(settings.browser_url)}"
     return f"{where}, for pages whose HTML has little text (checking it now)"
 
 
