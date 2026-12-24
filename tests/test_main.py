@@ -395,3 +395,20 @@ def test_health_checks_stay_out_of_the_access_log(restore_uvicorn_loggers, capsy
     access.info(line, "127.0.0.1:5000", "GET", "/healthz", "1.1", 404)
     err = capsys.readouterr().err
     assert "/health " not in err and '"GET /healthz HTTP/1.1" 404' in err
+
+
+@pytest.mark.parametrize(
+    "providers, said",
+    [
+        ("brave", "SEARCH_PROVIDERS includes brave but BRAVE_API_KEY is empty"),
+        ("bing", "unknown search provider 'bing'"),
+    ],
+)
+def test_search_providers_that_cant_work_stop_the_server_with_one_line(
+    serve, capsys, providers, said
+):
+    with pytest.raises(SystemExit) as exit_:
+        serve([], search_providers=providers)
+    assert exit_.value.code == 2 and serve.calls == []
+    err = capsys.readouterr().err
+    assert err.startswith(f"siftdog: {said}") and err.count("\n") == 1

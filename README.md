@@ -479,6 +479,9 @@ allows only on localhost (or with `ALLOW_NO_AUTH=true`).
 | `/crawl`   | Crawl a site and return page content | `url`, `max_depth`, `max_breadth`, `limit`, `select_paths`, `exclude_paths`, `select_domains`, `exclude_domains`, `allow_external`, `format`, `render_js` |
 | `/map`     | List a site's URLs without content | same traversal parameters as `/crawl` |
 
+When the page `/crawl` or `/map` starts from can't be read, `results` is empty and
+`failed_results`, an extra field shaped like `/extract`'s, says why.
+
 Differences from hosted Tavily: `instructions` (crawl/map) and `include_image_descriptions` are
 accepted but ignored; relevance scores come from BM25, not a neural reranker. `render_js` is
 Siftdog's own field, which Tavily clients never send: `"auto"` (the default), `true` or `false`
@@ -634,6 +637,8 @@ is on by default and writes to stdout; set `AUDIT_LOG` to a file path to write t
   plain URLs.
 - `fetches` lists every page the server requested for the call, with `final_url` after
   redirects and `outcome` `ok`, `blocked` or `error`.
+- `failed` lists the URLs `/extract` couldn't return, with the reason, and the page a `/crawl` or
+  `/map` starts from when it couldn't be read.
 - `rendered` lists the pages run in the [browser](#javascript-rendering), each with what it
   loaded: `requests` (files fetched for it), `bytes` (read for them, refused files
   included), the `hosts` contacted for them, redirects included, `skipped`
@@ -802,6 +807,9 @@ Environment variables (see `.env.example`): `KEY_STORE`, `API_KEYS`, `ALLOW_NO_A
 `ANSWER_MODEL`, `ANSWER_EFFORT`, `FETCH_TIMEOUT`, `FETCH_CONCURRENCY`, `FETCH_MAX_BYTES`,
 `ALLOW_PRIVATE_NETWORKS`, `CRAWL_MAX_LIMIT`, `BROWSER_URL`, `RENDER_TIMEOUT`,
 `RENDER_CONCURRENCY`, `RENDER_MAX_REQUESTS`, `RENDER_BUDGET`, `MCP_ALLOWED_HOSTS`, `MCP_STATELESS`.
+
+`FETCH_CONCURRENCY` (10) is how many pages one agent fetches at once, so an agent reading slow sites
+holds up itself rather than the others. All agents together fetch at most four times as many.
 
 `MCP_ALLOWED_HOSTS` lists the hostnames the `/mcp` endpoint answers besides `localhost`, for
 example `search.example.com,search.example.com:*`. Requests addressed to any other host get

@@ -221,7 +221,8 @@ def build_mcp(
         except OperationError as e:
             raise ToolError(e.message) from e
         if not resp.results:
-            return f"No readable pages found from {resp.base_url}."
+            why = "".join(f" The start page failed: {f.error}." for f in resp.failed_results)
+            return f"No readable pages found from {resp.base_url}.{why}"
         header = f"# Crawled {len(resp.results)} pages from {resp.base_url}"
         return f"{header}\n\n{_pages(resp.results)}"
 
@@ -250,6 +251,9 @@ def build_mcp(
             resp = await run_map(get_service(), settings, req, policy_for(ctx))
         except OperationError as e:
             raise ToolError(e.message) from e
+        if not resp.results:
+            why = "".join(f" The start page failed: {f.error}." for f in resp.failed_results)
+            return f"No URLs found from {resp.base_url}.{why}"
         urls = "\n".join(f"- {u}" for u in resp.results)
         return f"# {len(resp.results)} URLs found from {resp.base_url}\n\n{urls}"
 

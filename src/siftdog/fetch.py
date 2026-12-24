@@ -25,6 +25,7 @@ from functools import partial
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import TypeVar
 from urllib.parse import urljoin, urlsplit
+from weakref import WeakValueDictionary
 
 import anyio
 import httpcore
@@ -36,6 +37,11 @@ from .config import Settings
 from .leaks import scan_all
 
 MAX_REDIRECTS = 5
+# FETCH_CONCURRENCY is what one agent may fetch at once; all agents together, this many times it.
+AGENTS_AT_FULL_SPEED = 4
+# What pages are asked for with. Some sites (crates.io) answer a client that doesn't name HTML
+# with 404. A rendered page's files are asked for with the browser's own Accept instead.
+ACCEPT_PAGE = "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.5"
 TEXT_TYPES = ("text/html", "application/xhtml+xml", "text/plain", "application/xml", "text/xml")
 # Compressed bodies are inflated here, not by httpx (see `_Inflater`), so only these are asked for.
 ACCEPT_ENCODING = "gzip, deflate"
@@ -218,6 +224,8 @@ _LOCAL_NAT64 = ipaddress.ip_network("64:ff9b:1::/48")
 
 def _is_public(ip: str) -> bool:
     addr = ipaddress.ip_address(ip)
+    if addr.is_multicast:  # counted as global too, but never one host on the internet
+        return False
     if isinstance(addr, ipaddress.IPv4Address):
         return addr.is_global
     if addr.ipv4_mapped:
@@ -312,12 +320,25 @@ class Fetcher:
         self._public_client = public_client or client
         self._settings = settings
         self.sanitize = settings.sanitize_content  # read by callers of extract()
-        self._semaphore = asyncio.Semaphore(settings.fetch_concurrency)
+        self._slots = asyncio.Semaphore(settings.fetch_concurrency * AGENTS_AT_FULL_SPEED)
+        # By agent, each kept only while one of its fetches uses it.
+        self._agent_slots: WeakValueDictionary[str, asyncio.Semaphore] = WeakValueDictionary()
 
-    async def fetch(self, url: str, allow: Callable[[str], bool] | None = None) -> Page:
+    def _slots_of(self, agent: str) -> asyncio.Semaphore:
+        slots = self._agent_slots.get(agent)
+        if slots is None:
+            slots = asyncio.Semaphore(self._settings.fetch_concurrency)
+            self._agent_slots[agent] = slots
+        return slots
+
+    async def fetch(
+        self, url: str, allow: Callable[[str], bool] | None = None, agent: str = ""
+    ) -> Page:
         """Fetch a page. `allow` is the caller's domain policy, checked on every redirect hop
-        like the address checks, so a redirect can't lead outside the allowed domains."""
-        async with self._semaphore:
+        like the address checks, so a redirect can't lead outside the allowed domains. `agent`
+        is the caller's name: its fetches wait for each other first (FETCH_CONCURRENCY at once),
+        so an agent reading slow sites doesn't take every slot from the others."""
+        async with self._slots_of(agent), self._slots:
             try:
                 page = await self._fetch_by_deadline(url, allow)
             except FetchError as e:
@@ -330,7 +351,7 @@ class Fetcher:
     async def _fetch_by_deadline(self, url: str, allow: Callable[[str], bool] | None) -> Page:
         """FETCH_TIMEOUT bounds the whole fetch, redirects and body included. httpx's timeout
         applies to each network operation, so a server sending a byte every few seconds would
-        otherwise hold one of the fetch slots, which all keys share, for as long as it liked."""
+        otherwise hold one of its agent's fetch slots for as long as it liked."""
         timeout = self._settings.fetch_timeout
         try:
             async with asyncio.timeout(timeout):
@@ -387,7 +408,9 @@ class Fetcher:
 
     async def _fetch(self, url: str, allow: Callable[[str], bool] | None = None) -> Page:
         set_cookies: list[SetCookie] = []
-        page = await self._follow(url, allow, self._read_page, set_cookies=set_cookies)
+        page = await self._follow(
+            url, allow, self._read_page, headers={"Accept": ACCEPT_PAGE}, set_cookies=set_cookies
+        )
         page.set_cookies = cookies_for(page.url, set_cookies)
         return page
 

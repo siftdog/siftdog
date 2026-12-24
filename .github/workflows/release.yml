@@ -45,7 +45,7 @@ jobs:
   pypi:
     # After docker: a version on PyPI can't be replaced, so it goes out once the image is published
     # and signed. If docker fails, the release can be fixed and tagged again.
-    needs: [build, docker]
+    needs: [build, docker, images-public]
     runs-on: ubuntu-latest
     # Trusted publishing: PyPI must list this repo, release.yml and the `pypi` environment
     # as a (pending) publisher for the project. No API token is stored.
@@ -158,10 +158,30 @@ jobs:
           name: sbom${{ matrix.suffix }}
           path: siftdog${{ matrix.suffix }}-image.spdx.json
 
+  images-public:
+    # GitHub makes a new package private, and the Compose files need both images. No login here, so
+    # this fails for an image that others can't pull: make the package public (its page on GitHub,
+    # Package settings, Change visibility), then re-run this job.
+    needs: docker
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check that both images can be pulled without signing in
+        run: |
+          image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          failed=0
+          for name in "$image" "$image-browser"; do
+            if ! docker buildx imagetools inspect "$name:${GITHUB_REF_NAME#v}" > /dev/null; then
+              echo "::error::$name can't be pulled without signing in: make the package public, then re-run this job"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
   docker-latest:
     # After both images: a failed build of one must leave `latest` of the other alone, or the
     # Compose files' `latest` would be two versions.
-    needs: docker
+    needs: [docker, images-public]
     runs-on: ubuntu-latest
     permissions:
       contents: read

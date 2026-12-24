@@ -149,7 +149,7 @@ class SearchService:
         self, url: str, fmt: str, advanced: bool, policy: Policy
     ) -> Document | None:
         try:
-            page = await self.fetcher.fetch(url, allow=policy.allows_url)
+            page = await self.fetcher.fetch(url, allow=policy.allows_url, agent=policy.name)
         except FetchError as e:
             log.info("fetch failed for %s: %s", redact(url), redact(str(e)))
             return None

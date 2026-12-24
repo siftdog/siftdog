@@ -191,3 +191,24 @@ def test_a_slow_pattern_is_a_400(make_client, monkeypatch):
         )
     assert resp.status_code == 400
     assert resp.json() == {"detail": {"error": "path/domain regex too slow to match: simplify it"}}
+
+
+def test_a_start_page_that_fails_says_why(make_client):
+    with make_client([]) as client:
+        crawled = client.post("/crawl", json={"url": "https://docs.example.com/missing"}).json()
+        mapped = client.post("/map", json={"url": "https://docs.example.com/missing"}).json()
+    failed = [{"url": "https://docs.example.com/missing", "error": "HTTP 404"}]
+    assert crawled["results"] == [] and crawled["failed_results"] == failed
+    assert mapped["results"] == [] and mapped["failed_results"] == failed
+
+
+def test_a_traversal_that_works_reports_no_failure(make_client):
+    with make_client([]) as client:
+        crawled = client.post("/crawl", json={"url": "https://docs.example.com/"}).json()
+    assert crawled["results"] and crawled["failed_results"] == []
+
+
+async def test_a_link_that_fails_is_left_out():
+    fetcher = site({"/": "/gone /fine", "/fine": ""})
+    _, _, docs = await traverse(CrawlRequest(url="https://a.example/"), fetcher, fetch_leaves=True)
+    assert urls(docs) == ["https://a.example/", "https://a.example/fine"]

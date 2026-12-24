@@ -547,3 +547,58 @@ async def test_dns_rebinding_after_precheck_is_blocked():
     with pytest.raises(FetchError, match="non-public"):
         await fetcher.fetch("http://93.184.216.34/")
     assert inner.connected == []
+
+
+async def test_pages_are_asked_for_as_html():
+    # crates.io answers "Accept: */*" with 404.
+    def handler(request):
+        html = "text/html" in request.headers["accept"]
+        return httpx.Response(200 if html else 404, html="<p>hi</p>")
+
+    assert (await fetcher(handler).fetch("http://93.184.216.34/")).html == "<p>hi</p>"
+
+
+async def test_an_agent_reading_slow_sites_does_not_hold_up_another():
+    release = asyncio.Event()
+    waiting = []
+
+    async def handler(request):
+        if request.url.path.startswith("/slow"):
+            waiting.append(request.url.path)
+            await release.wait()
+        return httpx.Response(200, html="<p>hi</p>")
+
+    f = fetcher(handler, fetch_concurrency=2)
+    slow = [
+        asyncio.create_task(f.fetch(f"http://93.184.216.34/slow{i}", agent="a")) for i in range(9)
+    ]
+    try:
+        while len(waiting) < 2:
+            await asyncio.sleep(0.01)
+        await asyncio.wait_for(f.fetch("http://93.184.216.34/", agent="b"), 5)
+        assert len(waiting) == 2  # and agent a never has more than its own share
+    finally:
+        release.set()
+    await asyncio.gather(*slow)
+    assert len(waiting) == 9
+
+
+async def test_all_agents_together_are_limited():
+    running = most = 0
+
+    async def handler(request):
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0.01)
+        running -= 1
+        return httpx.Response(200, html="<p>hi</p>")
+
+    f = fetcher(handler, fetch_concurrency=1)
+    await asyncio.gather(*(f.fetch("http://93.184.216.34/", agent=str(i)) for i in range(20)))
+    assert most == 4
+
+
+@pytest.mark.parametrize("address", ["224.0.0.1", "239.255.255.250", "ff02::1", "ff0e::1"])
+def test_multicast_addresses_are_not_public(address):
+    assert not _is_public(address)

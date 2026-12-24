@@ -13,7 +13,7 @@ import time
 from .answer import AnswerError
 from .audit import audited, note_leaks, note_truncated, returned
 from .config import Settings
-from .crawl import FilterError, normalize_start_url, traverse
+from .crawl import FilterError, StartPageError, normalize_start_url, traverse
 from .extract import Document, extract
 from .fetch import BLOCKED, FetchError, Page
 from .leaks import TOO_LONG, redact, scan_all
@@ -288,7 +288,7 @@ async def _extract(
         if not policy.allows_url(url):
             return FailedResult(url=url, error=BLOCKED)
         try:
-            page = await service.fetcher.fetch(url, allow=policy.allows_url)
+            page = await service.fetcher.fetch(url, allow=policy.allows_url, agent=policy.name)
         except FetchError as e:
             return FailedResult(url=url, error=str(e))
         doc = await read_page(
@@ -334,6 +334,12 @@ async def scope_traversal(
     req.limit = min(req.limit, settings.crawl_max_limit, policy.max_crawl_pages or req.limit)
 
 
+def _failed(resp: CrawlResponse | MapResponse) -> dict[str, list[dict]]:
+    """The audit field for a start page that couldn't be read."""
+    failed = [{"url": f.url, "error": f.error} for f in resp.failed_results]
+    return {"failed": failed} if failed else {}
+
+
 async def run_crawl(
     service: SearchService,
     settings: Settings,
@@ -349,7 +355,7 @@ async def run_crawl(
         resp = await _crawl(service, settings, req, policy)
         entries = [returned(r.url, r.raw_content) for r in resp.results]
         resp.results = _truncated(resp.results, entries, "raw_content", max_chars)
-        record.update(limit=req.limit, results=entries)
+        record.update(limit=req.limit, results=entries, **_failed(resp))
         return resp
 
 
@@ -367,14 +373,25 @@ async def _crawl(
             service, page, policy, req.render_js, fmt=req.format, advanced=advanced, share=share
         )
 
+    failed = []
     async with metered(service.meter, policy, "crawl", req, req.limit) as count:
         try:
             base_url, _, docs = await traverse(
-                req, service.fetcher, fetch_leaves=True, allow=policy.allows_url, read=read
+                req,
+                service.fetcher,
+                fetch_leaves=True,
+                allow=policy.allows_url,
+                read=read,
+                agent=policy.name,
             )
         except FilterError as e:
             raise OperationError(400, str(e)) from e
+        except StartPageError as e:
+            base_url, docs = e.base_url, []
+            failed = [FailedResult(url=base_url, error=str(e))]
         docs = [d for d in docs if d.content]
+        if not docs and not failed:
+            failed = [FailedResult(url=base_url, error="no extractable content")]
         count(len(docs))
     return CrawlResponse(
         base_url=base_url,
@@ -384,6 +401,7 @@ async def _crawl(
             )
             for d in docs
         ],
+        failed_results=failed,
         response_time=round(time.perf_counter() - start, 2),
     )
 
@@ -393,7 +411,7 @@ async def run_map(
 ) -> MapResponse:
     async with audited(service.audit, "map", policy.name, **key_id(policy), url=req.url) as record:
         resp = await _map(service, settings, req, policy)
-        record.update(limit=req.limit, results=resp.results)
+        record.update(limit=req.limit, results=resp.results, **_failed(resp))
         return resp
 
 
@@ -402,14 +420,25 @@ async def _map(
 ) -> MapResponse:
     start = time.perf_counter()
     await scope_traversal(service, settings, req, policy, "map")
+    failed = []
     async with metered(service.meter, policy, "map", req, req.limit) as count:
         try:
             base_url, urls, _ = await traverse(
-                req, service.fetcher, fetch_leaves=False, allow=policy.allows_url
+                req,
+                service.fetcher,
+                fetch_leaves=False,
+                allow=policy.allows_url,
+                agent=policy.name,
             )
         except FilterError as e:
             raise OperationError(400, str(e)) from e
+        except StartPageError as e:
+            base_url, urls = e.base_url, []
+            failed = [FailedResult(url=base_url, error=str(e))]
         count(len(urls))
     return MapResponse(
-        base_url=base_url, results=urls, response_time=round(time.perf_counter() - start, 2)
+        base_url=base_url,
+        results=urls,
+        failed_results=failed,
+        response_time=round(time.perf_counter() - start, 2),
     )

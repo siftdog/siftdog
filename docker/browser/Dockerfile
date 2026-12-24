@@ -13,7 +13,7 @@
 FROM python:3.12-slim AS download
 ARG PLAYWRIGHT_VERSION=1.66.1
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/browsers
-# libatomic1: Playwright's Node, which does the download, needs it on arm64.
+# libatomic1: Playwright's Node, which does the download, needs it.
 RUN apt-get update && apt-get install --yes --no-install-recommends libatomic1 \
     && pip install --no-cache-dir "playwright==${PLAYWRIGHT_VERSION}" \
     && playwright install --only-shell chromium \

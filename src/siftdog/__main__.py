@@ -21,6 +21,7 @@ from .config import Settings, get_settings
 from .keys import KeyStoreError
 from .mcp_server import build_mcp
 from .policy import PolicyError, PolicySet
+from .providers import provider_error
 from .render import LAUNCH, shown_address
 from .search_check import without_userinfo
 from .signing import (
@@ -645,6 +646,8 @@ def main(argv: list[str] | None = None) -> None:
             f"siftdog: cannot write AUDIT_LOG {settings.audit_log}: {e.strerror}. Make it writable"
             f"{user}, or set AUDIT_LOG=- to log to stdout."
         )
+    if problem := provider_error(settings.search_providers, settings.provider_keys()):
+        fail(f"siftdog: {problem}")
     if problem := rendering_error(settings):
         fail(problem)
     if args.command == "mcp":
