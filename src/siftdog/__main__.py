@@ -1,5 +1,6 @@
 import argparse
 import copy
+import importlib.util
 import ipaddress
 import logging
 import os
@@ -20,6 +21,7 @@ from .config import Settings, get_settings
 from .keys import KeyStoreError
 from .mcp_server import build_mcp
 from .policy import PolicyError, PolicySet
+from .render import LAUNCH
 from .search_check import without_userinfo
 from .signing import (
     Heads,
@@ -215,6 +217,27 @@ def describe_search(settings: Settings) -> str:
     return f"{chain} (not checked at startup: a check would use your quota)"
 
 
+def describe_rendering(settings: Settings) -> str:
+    if not settings.browser_url:
+        return "off, pages are read from their HTML (set BROWSER_URL to turn it on)"
+    if settings.browser_url == LAUNCH:
+        where = "a Chromium started here"
+    else:
+        where = f"the browser at {without_userinfo(settings.browser_url)}"
+    return f"{where}, for pages whose HTML has little text (checking it now)"
+
+
+def rendering_error(settings: Settings) -> str | None:
+    """Why BROWSER_URL can't work here, if it can't: Playwright, which talks to the browser, is
+    an optional dependency."""
+    if not settings.browser_url or importlib.util.find_spec("playwright") is not None:
+        return None
+    return (
+        "siftdog: BROWSER_URL is set, but Playwright isn't installed. Install it with "
+        "pip install 'siftdog[browser]' (the Docker image has it), or unset BROWSER_URL."
+    )
+
+
 def describe_audit(settings: Settings) -> str:
     audit = AuditLog.from_settings(settings)
     if audit is None:
@@ -233,6 +256,7 @@ def startup_message(host: str, port: int, settings: Settings, policies: PolicySe
         f"Siftdog {__version__} on {url} (API docs: {url}/docs)",
         f"API keys: {describe_keys(host, settings, policies)}",
         f"Search: {describe_search(settings)}",
+        f"JavaScript rendering: {describe_rendering(settings)}",
         f"Audit log: {describe_audit(settings)}",
     ]
     if not policies.auth_required and is_loopback(host):
@@ -621,6 +645,8 @@ def main(argv: list[str] | None = None) -> None:
             f"siftdog: cannot write AUDIT_LOG {settings.audit_log}: {e.strerror}. Make it writable"
             f"{user}, or set AUDIT_LOG=- to log to stdout."
         )
+    if problem := rendering_error(settings):
+        fail(problem)
     if args.command == "mcp":
         run_mcp_stdio(settings, policies)
         return

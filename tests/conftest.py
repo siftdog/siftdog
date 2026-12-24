@@ -29,6 +29,10 @@ PAGES = {
         <article><h1>Usage</h1><p>Import example and call run() to start processing your
         data. The run function accepts a configuration object with many options.</p>
         </article></body></html>""",
+    # An app whose HTML is a shell: its text is built by its script (see test_render.py).
+    "https://app.example.com/": """<html><head><title>App</title>
+        <script src="/app.js"></script></head>
+        <body><div id="root">Loading...</div></body></html>""",
 }
 
 

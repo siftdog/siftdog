@@ -34,6 +34,7 @@ from .models import (
 from .operations import OperationError, run_crawl, run_extract, run_map, run_search
 from .policy import Policy, PolicySet, Refusal
 from .providers import build_provider
+from .render import Renderer, check_browser
 from .search import SearchService
 from .search_check import check_search
 
@@ -76,14 +77,21 @@ async def service_context(settings: Settings) -> AsyncIterator[SearchService]:
     async with (
         httpx.AsyncClient() as client,
         httpx.AsyncClient(transport=fetch_transport) as fetch_client,
+        contextlib.AsyncExitStack() as stack,
     ):
+        fetcher = Fetcher(fetch_client, settings)
+        # The browser fetches nothing itself: every request a page makes goes through `fetcher`.
+        renderer = None
+        if settings.browser_url:
+            renderer = await stack.enter_async_context(Renderer.open(settings, fetcher))
         yield SearchService(
             provider=build_provider(
                 settings.search_providers, settings.provider_keys(), client, settings.searxng_url
             ),
-            fetcher=Fetcher(fetch_client, settings),
+            fetcher=fetcher,
             answerer=AnswerGenerator(settings) if settings.answer_enabled else None,
             audit=AuditLog.from_settings(settings),
+            renderer=renderer,
         )
 
 
@@ -175,6 +183,7 @@ def create_app(
                 app.state.service = await stack.enter_async_context(service_context(settings))
                 # In the background: SearXNG may still be starting, and serving mustn't wait.
                 await stack.enter_async_context(running(check_search(app.state.service.provider)))
+                await stack.enter_async_context(running(check_browser(app.state.service.renderer)))
             if meter is not None:
                 app.state.service.meter = meter
             keys_loaded()

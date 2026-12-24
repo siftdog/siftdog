@@ -4,13 +4,13 @@ import asyncio
 import re._constants as sre
 import re._parser
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from urllib.parse import urlsplit
 
 import regex
 
 from .extract import Document, extract
-from .fetch import Fetcher, FetchError
+from .fetch import Fetcher, FetchError, Page
 from .models import MapRequest
 from .search import domain_matches
 
@@ -164,6 +164,7 @@ async def traverse(
     fmt: str = "markdown",
     advanced: bool = False,
     allow: Callable[[str], bool] | None = None,
+    read: Callable[[Page], Awaitable[Document]] | None = None,
 ) -> tuple[str, list[str], list[Document]]:
     """Breadth-first crawl from req.url up to max_depth link hops, following at most
     max_breadth new links per page. Filters apply to discovered links; the start URL is
@@ -171,7 +172,9 @@ async def traverse(
 
     Returns (base_url, discovered_urls, documents). With fetch_leaves=False (/map) pages at
     max_depth are listed but never fetched, since only their URLs are needed. `allow` is the
-    caller's domain policy: links outside it are neither listed nor fetched.
+    caller's domain policy: links outside it are neither listed nor fetched. `read` turns a
+    fetched page into a Document (by default, `extract` with `fmt` and `advanced`): /crawl's
+    renders pages that need it (operations.read_page).
 
     A link can redirect anywhere, so a page is kept only if the filters allow the URL it ended
     up at too, and only once however many links led to it. Raises FilterError for patterns that
@@ -195,7 +198,7 @@ async def traverse(
             break
         batch = frontier[: req.limit - len(docs)]
         fetched = await asyncio.gather(
-            *(_fetch_doc(fetcher, u, fmt, advanced, allow) for u in batch)
+            *(_fetch_doc(fetcher, u, fmt, advanced, allow, read) for u in batch)
         )
         next_frontier: list[str] = []
         for doc in fetched:
@@ -218,12 +221,19 @@ async def traverse(
 
 
 async def _fetch_doc(
-    fetcher: Fetcher, url: str, fmt: str, advanced: bool, allow: Callable[[str], bool] | None
+    fetcher: Fetcher,
+    url: str,
+    fmt: str,
+    advanced: bool,
+    allow: Callable[[str], bool] | None,
+    read: Callable[[Page], Awaitable[Document]] | None,
 ) -> Document | None:
     try:
         page = await fetcher.fetch(url, allow=allow)
     except FetchError:
         return None
+    if read is not None:
+        return await read(page)
     return await asyncio.to_thread(
         extract, page, fmt=fmt, advanced=advanced, sanitize=fetcher.sanitize
     )

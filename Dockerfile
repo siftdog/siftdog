@@ -3,7 +3,13 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
-RUN pip install --no-cache-dir .
+# With Playwright, which drives the Chromium in the Compose files' browser service (BROWSER_URL;
+# see render.py): the version docker/browser/Dockerfile downloads Chromium with, so the two
+# speak the same DevTools protocol. Its Node needs libatomic1 on arm64.
+ARG PLAYWRIGHT_VERSION=1.66.1
+RUN apt-get update && apt-get install --yes --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir ".[browser]" "playwright==${PLAYWRIGHT_VERSION}"
 
 # Keys made with `siftdog keys create <agent-name>` (`docker exec <container> siftdog keys ...`)
 # are kept here, as hashes; until one exists, every request is refused (see keys.py). Mount a

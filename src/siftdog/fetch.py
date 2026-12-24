@@ -9,14 +9,19 @@
    refuses if any address is non-public, and connects to the address it checked. A DNS answer
    that changes between check and connect (DNS rebinding) therefore can't reach an internal
    address. TLS still verifies the certificate against the URL's hostname.
+
+The files a page asks for while the browser renders it (render.py) come through here too, with
+`fetch_resource`: the browser opens no connection of its own.
 """
 
 import asyncio
 import ipaddress
 import socket
 import zlib
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from functools import partial
+from typing import TypeVar
 from urllib.parse import urljoin, urlsplit
 
 import anyio
@@ -39,6 +44,9 @@ _UNREAD = {"br", "zstd", "compress", "x-compress"}
 
 
 BLOCKED = "blocked by this key's domain policy"
+TOO_LARGE = "response too large"
+
+T = TypeVar("T")
 
 
 class FetchError(Exception):
@@ -50,6 +58,21 @@ class Page:
     url: str  # final URL after redirects
     html: str
     content_type: str  # lower case, without parameters
+
+
+# Response headers a Resource leaves out: the body is given whole and already decompressed.
+_BODY_HEADERS = {"content-encoding", "content-length", "transfer-encoding", "connection"}
+
+
+@dataclass
+class Resource:
+    """A file a page asked for while being rendered (a script, data, a stylesheet), for the
+    browser: the body as the server sent it, decompressed."""
+
+    url: str  # final URL after redirects
+    status: int
+    headers: list[tuple[str, str]]  # lower-case names; without _BODY_HEADERS
+    body: bytes
 
 
 class _Inflater:
@@ -203,7 +226,41 @@ class Fetcher:
         except TimeoutError:
             raise FetchError(f"timed out after {timeout:g}s") from None
 
+    async def fetch_resource(
+        self,
+        url: str,
+        allow: Callable[[str], bool] | None = None,
+        headers: dict[str, str] | None = None,
+        max_bytes: int | None = None,
+    ) -> Resource:
+        """A file a page asks for while the browser renders it (see render.py), checked like a
+        page: the address on every redirect hop and at connect time, `allow`, the size limit
+        (`max_bytes`, if smaller than FETCH_MAX_BYTES) and FETCH_TIMEOUT. Any content type is
+        read, and an error status is passed on rather than refused: the page's scripts may
+        handle it. Not written to the audit log's `fetches`: render.py records a summary per
+        page. `headers` are the browser's, already filtered by the renderer."""
+        limit = min(self._settings.fetch_max_bytes, max_bytes or self._settings.fetch_max_bytes)
+        timeout = self._settings.fetch_timeout
+        try:
+            async with asyncio.timeout(timeout):
+                return await self._follow(
+                    url, allow, headers or {}, partial(self._read_resource, limit=limit)
+                )
+        except TimeoutError:
+            raise FetchError(f"timed out after {timeout:g}s") from None
+
     async def _fetch(self, url: str, allow: Callable[[str], bool] | None = None) -> Page:
+        return await self._follow(url, allow, {}, self._read_page)
+
+    async def _follow(
+        self,
+        url: str,
+        allow: Callable[[str], bool] | None,
+        headers: dict[str, str],
+        read: Callable[[httpx.Response], Awaitable[T]],
+    ) -> T:
+        """GET `url`, following redirects by hand so each hop is checked, and `read` the final
+        response while it is open."""
         for _ in range(MAX_REDIRECTS + 1):
             await self._check_url(url, allow)
             try:
@@ -213,6 +270,7 @@ class Fetcher:
                     follow_redirects=False,
                     timeout=self._settings.fetch_timeout,
                     headers={
+                        **headers,
                         "User-Agent": self._settings.user_agent,
                         "Accept-Encoding": ACCEPT_ENCODING,
                     },
@@ -229,44 +287,59 @@ class Fetcher:
                         found = await scan_all(url)
                         note_leaks([k.describe("redirect", "recorded") for k in found if k.secret])
                         continue
-                    if resp.status_code >= 400:
-                        raise FetchError(f"HTTP {resp.status_code}")
-                    content_type = resp.headers.get("content-type", "")
-                    content_type = content_type.split(";")[0].strip().lower()  # case-insensitive
-                    if content_type and not content_type.startswith(TEXT_TYPES):
-                        raise FetchError(f"unsupported content type: {content_type}")
-                    body = await self._read_limited(resp, content_type)
-                    return Page(url=str(resp.url), html=body, content_type=content_type)
+                    return await read(resp)
             except (httpx.HTTPError, httpx.InvalidURL) as e:
                 raise FetchError(f"{type(e).__name__}: {e}") from e
         raise FetchError("too many redirects")
 
-    async def _read_limited(self, resp: httpx.Response, content_type: str) -> str:
-        """The body, decoded, refused past FETCH_MAX_BYTES: that limit applies to the body after
+    async def _read_page(self, resp: httpx.Response) -> Page:
+        if resp.status_code >= 400:
+            raise FetchError(f"HTTP {resp.status_code}")
+        content_type = resp.headers.get("content-type", "")
+        content_type = content_type.split(";")[0].strip().lower()  # case-insensitive
+        if content_type and not content_type.startswith(TEXT_TYPES):
+            raise FetchError(f"unsupported content type: {content_type}")
+        body = await self._read_limited(resp, self._settings.fetch_max_bytes)
+        return Page(
+            url=str(resp.url),
+            html=self._decode(body, content_type, resp),
+            content_type=content_type,
+        )
+
+    async def _read_resource(self, resp: httpx.Response, limit: int) -> Resource:
+        body = await self._read_limited(resp, limit)
+        headers = [
+            (name.lower(), value)
+            for name, value in resp.headers.multi_items()
+            if name.lower() not in _BODY_HEADERS
+        ]
+        return Resource(url=str(resp.url), status=resp.status_code, headers=headers, body=body)
+
+    async def _read_limited(self, resp: httpx.Response, limit: int) -> bytes:
+        """The body, refused past `limit` bytes: the limit applies to the body after
         decompression, and decompression stops as soon as it is passed."""
-        limit = self._settings.fetch_max_bytes
         encoding = resp.headers.get("content-encoding", "").lower()
         codings = [c for c in map(str.strip, encoding.split(",")) if c in _WBITS or c in _UNREAD]
         if len(codings) > 1 or (codings and codings[0] in _UNREAD):
             raise FetchError(f"unsupported content encoding: {', '.join(codings)}")
         if resp.is_stream_consumed:  # a body given in memory, as httpx.MockTransport gives it
             if len(resp.content) > limit:
-                raise FetchError("response too large")
-            return self._decode(resp.content, content_type, resp)
+                raise FetchError(TOO_LARGE)
+            return resp.content
         inflater = _Inflater(codings[0]) if codings else None
         chunks, size = [], 0
         async for raw in resp.aiter_raw():
             chunk = inflater.feed(raw, limit - size) if inflater else raw
             size += len(chunk)
             if size > limit:
-                raise FetchError("response too large")
+                raise FetchError(TOO_LARGE)
             chunks.append(chunk)
         if inflater and (rest := inflater.flush()):
             size += len(rest)
             if size > limit:
-                raise FetchError("response too large")
+                raise FetchError(TOO_LARGE)
             chunks.append(rest)
-        return self._decode(b"".join(chunks), content_type, resp)
+        return b"".join(chunks)
 
     @staticmethod
     def _decode(body: bytes, content_type: str, resp: httpx.Response) -> str:

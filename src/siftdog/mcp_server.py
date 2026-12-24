@@ -49,6 +49,18 @@ PathPatterns = Annotated[
     list[str] | None,
     Field(description="Regexes matched against URL paths, e.g. ['/docs/.*']."),
 ]
+RenderJs = Annotated[
+    bool | None,
+    Field(
+        description="Run each page's JavaScript in a browser, if this server has one. Leave it "
+        "out to have that done only for pages whose HTML has little text; true forces it (for "
+        "an app whose content loads late), false never does it."
+    ),
+]
+
+
+def _render(render_js: bool | None) -> bool | Literal["auto"]:
+    return "auto" if render_js is None else render_js
 
 
 def _pages(results: list[ExtractResult]) -> str:
@@ -151,6 +163,7 @@ def build_mcp(
         format: Annotated[
             Literal["markdown", "text"], Field(description="Output format of page content.")
         ] = "markdown",
+        render_js: RenderJs = None,
         max_chars: MaxChars = DEFAULT_MAX_CHARS,
         ctx: Context = None,
     ) -> str:
@@ -160,7 +173,7 @@ def build_mcp(
         try:
             resp = await run_extract(
                 get_service(),
-                ExtractRequest(urls=urls, format=format),
+                ExtractRequest(urls=urls, format=format, render_js=_render(render_js)),
                 policy_for(ctx),
                 max_chars=max_chars,
             )
@@ -184,6 +197,7 @@ def build_mcp(
         allow_external: Annotated[
             bool, Field(description="Follow links to other domains.")
         ] = False,
+        render_js: RenderJs = None,
         max_chars: MaxChars = DEFAULT_MAX_CHARS,
         ctx: Context = None,
     ) -> str:
@@ -198,6 +212,7 @@ def build_mcp(
             select_paths=select_paths or [],
             exclude_paths=exclude_paths or [],
             allow_external=allow_external,
+            render_js=_render(render_js),
         )
         try:
             resp = await run_crawl(

@@ -23,3 +23,4 @@ max_crawl_pages = 50             # cap on how many pages one /crawl or /map may 
 # allowed_domains = ["docs.python.org", "github.com"]
 # endpoints = ["search", "extract"]       # any of: search, extract, crawl, map
 # allow_answers = false                   # refuse include_answer
+# allow_rendering = false                 # never run a page's JavaScript in the browser

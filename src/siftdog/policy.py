@@ -1,6 +1,7 @@
 """Per-key access policy: which endpoints a key may call, which domains it may reach, whether
-it may request LLM answers, how many pages one crawl may fetch, how many requests it may make
-per minute and per day, and what happens when a request contains a secret.
+it may request LLM answers and have pages rendered in a browser, how many pages one crawl may
+fetch, how many requests it may make per minute and per day, and what happens when a request
+contains a secret.
 
 Policies come from a TOML file named by POLICY_FILE, or the same TOML inline in POLICY:
 
@@ -13,6 +14,7 @@ Policies come from a TOML file named by POLICY_FILE, or the same TOML inline in 
     requests_per_minute = 30
     daily_requests = 2000
     allow_answers = false
+    allow_rendering = false         # pages are read from their HTML only (see render.py)
     max_crawl_pages = 20
     leak_checks = "block"           # or "record" or "off"; see leaks.py
 
@@ -58,6 +60,7 @@ _FIELDS = {
     "blocked_domains",
     "endpoints",
     "allow_answers",
+    "allow_rendering",
     "requests_per_minute",
     "daily_requests",
     "max_crawl_pages",
@@ -139,6 +142,8 @@ class Policy:
     blocked_domains: tuple[str, ...] = ()
     endpoints: frozenset[str] = ENDPOINTS
     allow_answers: bool = True
+    # Whether pages may go to the browser (BROWSER_URL) when their HTML has little text.
+    allow_rendering: bool = True
     requests_per_minute: int | None = None
     daily_requests: int | None = None
     max_crawl_pages: int | None = None
@@ -207,10 +212,11 @@ def parse_policy(name: str, raw: dict[str, Any], base: Policy = UNRESTRICTED) ->
                 f"[{name}]: endpoints must be a list of {', '.join(sorted(ENDPOINTS))}"
             )
         values["endpoints"] = frozenset(endpoints)
-    if "allow_answers" in raw:
-        if not isinstance(raw["allow_answers"], bool):
-            raise PolicyError(f"[{name}]: allow_answers must be true or false")
-        values["allow_answers"] = raw["allow_answers"]
+    for key in ("allow_answers", "allow_rendering"):
+        if key in raw:
+            if not isinstance(raw[key], bool):
+                raise PolicyError(f"[{name}]: {key} must be true or false")
+            values[key] = raw[key]
     if "leak_checks" in raw:
         if raw["leak_checks"] not in LEAK_CHECKS:
             raise PolicyError(f"[{name}]: leak_checks must be one of {', '.join(LEAK_CHECKS)}")

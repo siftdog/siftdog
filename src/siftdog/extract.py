@@ -26,13 +26,26 @@ class Document:
     published_date: str | None = None
     images: list[str] = field(default_factory=list)
     links: list[str] = field(default_factory=list)
+    sanitized: dict[str, int] = field(default_factory=dict)  # what sanitizing found, if anything
+
+    def note_sanitized(self) -> None:
+        """Put what sanitizing found in the audit record (`extract` does, unless told not to)."""
+        if self.sanitized:
+            note_sanitized(self.url, self.sanitized)
 
 
 def extract(
-    page: Page, *, fmt: str = "markdown", advanced: bool = False, sanitize: bool = True
+    page: Page,
+    *,
+    fmt: str = "markdown",
+    advanced: bool = False,
+    sanitize: bool = True,
+    note: bool = True,
 ) -> Document:
     """Extract a page. With `sanitize` (SANITIZE_CONTENT), hidden elements and invisible
-    characters are removed first; see sanitize.py."""
+    characters are removed first; see sanitize.py. With `note`, what that found goes in the
+    audit record now; without, it waits in `Document.sanitized`, for a caller that may read the
+    page twice (from its HTML, then rendered) to note only the reading it returns."""
     report = Report()
     html = page.html
     if sanitize and page.content_type != "text/plain":
@@ -44,7 +57,9 @@ def extract(
         report.invisible_chars = n_content + n_title
         report.suspicious_phrases = count_suspicious(doc.content)
         if report:
-            note_sanitized(page.url, report.as_dict())
+            doc.sanitized = report.as_dict()
+            if note:
+                doc.note_sanitized()
     return doc
 
 

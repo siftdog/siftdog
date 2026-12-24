@@ -61,6 +61,15 @@ class Settings(BaseSettings):
 
     crawl_max_limit: int = 200
 
+    # Chromium, for pages that build their text with JavaScript (/extract and /crawl; see
+    # render.py): the address of its DevTools endpoint, such as http://browser:9222 (the Compose
+    # files' browser service), or "launch" to start one here (pip install 'siftdog[browser]',
+    # then `playwright install chromium`). Empty = pages are read from their HTML only.
+    browser_url: str = ""
+    render_timeout: float = 15.0  # seconds for one page, its scripts and data included
+    render_concurrency: int = 2  # pages rendered at once
+    render_max_requests: int = 100  # files one page may load
+
     # Remove hidden elements and invisible characters from page text and search snippets
     # before they reach the caller (prompt-injection defence); see sanitize.py.
     sanitize_content: bool = True

@@ -61,7 +61,9 @@ and what it doesn't.
 
 ### Docker Compose (includes SearXNG)
 
-One file runs Siftdog and SearXNG. In an empty folder:
+One file runs Siftdog, SearXNG, and a browser for pages that build their text with JavaScript
+([JavaScript rendering](#javascript-rendering)). It needs Docker Engine 28 or later. In an empty
+folder:
 
 ```bash
 curl -fsSLO https://github.com/siftdog/siftdog/releases/latest/download/compose.yml
@@ -116,8 +118,10 @@ for the folder of a log file (`AUDIT_LOG`): a server that can't write its log do
 
 `/extract`, `/crawl` and `/map` work on their own. For `/search`, either point it at a SearXNG
 instance with the JSON format enabled (`-e SEARXNG_URL=http://your-searxng:8080`) or use a
-search API key (`-e SEARCH_PROVIDERS=brave -e BRAVE_API_KEY=...`). Images are published for
-`linux/amd64` and `linux/arm64`, tagged `latest` and by version (`0.7.0`, `0.7`).
+search API key (`-e SEARCH_PROVIDERS=brave -e BRAVE_API_KEY=...`). Pages are read from their HTML
+unless `BROWSER_URL` points at the browser image, `ghcr.io/siftdog/siftdog-browser` (see
+[JavaScript rendering](#javascript-rendering)). Images are published for `linux/amd64` and
+`linux/arm64`, tagged `latest` and by version (`0.7.0`, `0.7`).
 
 ### pip
 
@@ -299,14 +303,14 @@ Other self-hosted tools that fetch pages for agents:
 | License | MIT | AGPL-3.0 | AGPL-3.0 |
 | Search source | SearXNG, or your Brave, Exa, Mojeek, Parallel or Tavily key | SearXNG if configured, else DuckDuckGo | SearXNG (bundled) |
 | Tavily-compatible API | Yes | No (own API) | No (Firecrawl-compatible) |
-| JavaScript rendering | No (static HTML) | Yes | Yes (Lightpanda, Chrome fallback) |
+| JavaScript rendering | Yes, for pages that need it (Chromium, which can't reach the network itself) | Yes | Yes (Lightpanda, Chrome fallback) |
 | MCP server | Yes (HTTP and stdio) | Yes | Yes |
 
 Measured results: [Siftdog vs Tavily search benchmark](https://siftdog.com/benchmark/)
 (reproducible with [`bench/`](bench/)).
 
-**When to pick something else:** if you need JavaScript-rendered pages or a scraping platform with
-more features, look at Firecrawl or crw. Siftdog is for teams that want their agents' web search
+**When to pick something else:** if you need a scraping platform with more features, such as
+screenshots, clicking through pages or structured extraction, look at Firecrawl or crw. Siftdog is for teams that want their agents' web search
 and fetch under their own rules and logs, without being tied to one search provider. If you'd rather
 not run a server, use our hosted version, [Siftdog Cloud](#is-there-a-hosted-version).
 
@@ -471,12 +475,14 @@ allows only on localhost (or with `ALLOW_NO_AUTH=true`).
 | Endpoint   | Purpose | Key parameters |
 |------------|---------|----------------|
 | `/search`  | Web search | `query`, `search_depth` (`basic`/`advanced`), `topic` (`general`/`news`), `time_range`, `max_results`, `chunks_per_source`, `include_answer`, `include_raw_content`, `include_images`, `include_domains`, `exclude_domains` |
-| `/extract` | Clean content from up to 20 URLs | `urls`, `extract_depth`, `format` (`markdown`/`text`), `include_images` |
-| `/crawl`   | Crawl a site and return page content | `url`, `max_depth`, `max_breadth`, `limit`, `select_paths`, `exclude_paths`, `select_domains`, `exclude_domains`, `allow_external`, `format` |
+| `/extract` | Clean content from up to 20 URLs | `urls`, `extract_depth`, `format` (`markdown`/`text`), `include_images`, `render_js` |
+| `/crawl`   | Crawl a site and return page content | `url`, `max_depth`, `max_breadth`, `limit`, `select_paths`, `exclude_paths`, `select_domains`, `exclude_domains`, `allow_external`, `format`, `render_js` |
 | `/map`     | List a site's URLs without content | same traversal parameters as `/crawl` |
 
 Differences from hosted Tavily: `instructions` (crawl/map) and `include_image_descriptions` are
-accepted but ignored; relevance scores come from BM25, not a neural reranker.
+accepted but ignored; relevance scores come from BM25, not a neural reranker. `render_js` is
+Siftdog's own field, which Tavily clients never send: `"auto"` (the default), `true` or `false`
+(see [JavaScript rendering](#javascript-rendering)).
 
 `include_domains` and `exclude_domains` take a domain however it is written (`example.com`,
 `*.example.com`, `.example.com` or a URL), and match its subdomains. The path and domain filters
@@ -550,6 +556,9 @@ daily_requests = 2000
   `api-key-2`, ...
 - **Leak checks**: `leak_checks` says what happens to a request with a secret in it: `"block"`
   (the default), `"record"` or `"off"`. See [Leak checks](#leak-checks).
+- **Rendering**: `allow_rendering = false` keeps an agent's pages out of the browser: they are
+  read from their HTML only, and `render_js: true` is refused with `403`. See
+  [JavaScript rendering](#javascript-rendering).
 - Errors name the agent (`docs-agent`), never the key. Rate limits are counted per agent, in
   memory per server process, and reset on restart.
 - Key changes made with `siftdog keys` apply within a second; policy edits apply on restart.
@@ -625,6 +634,11 @@ is on by default and writes to stdout; set `AUDIT_LOG` to a file path to write t
   plain URLs.
 - `fetches` lists every page the server requested for the call, with `final_url` after
   redirects and `outcome` `ok`, `blocked` or `error`.
+- `rendered` lists the pages run in the [browser](#javascript-rendering), each with what it
+  loaded: `requests` (files fetched for it), `bytes`, the `hosts` they came from, `skipped`
+  (images, fonts and frames, never loaded), and `refused`: each file not fetched, with the reason
+  (another method than GET, the key's domain rules, a private address, a limit). `outcome` is
+  `error`, with `error`, when the browser couldn't render the page; its HTML's text is returned.
 - Search records include the query and the effective `include_domains` / `exclude_domains`;
   set `AUDIT_LOG_QUERIES=false` to leave query text out.
 - Refused requests are recorded too: `outcome: "refused"` with the status (`401`, `403`,
@@ -703,10 +717,63 @@ in 25 ways: 23 of them never got it through, and the two that use a stylesheet m
 150).
 
 Limits: styles from stylesheets (`class="hidden"`), text coloured like the background of another
-element and content changed by JavaScript aren't detected, and neither is an instruction in plain
-sight. Text is kept where a style is also how pages show things: boxes a carousel has moved a few
+element and content a page's scripts change aren't detected, and neither is an instruction in
+plain sight. Scripts' changes are seen on pages that are [rendered](#javascript-rendering), which
+are checked as their scripts leave them. Text is kept where a style is also how pages show things: boxes a carousel has moved a few
 thousand pixels, or white text over a picture. This narrows the attack surface; agents should
 still treat fetched text as untrusted data, not instructions.
+
+## JavaScript rendering
+
+Some pages arrive as an empty shell, and their scripts fetch and write the text afterwards. Read
+from its HTML, such a page gives little or nothing. With a browser configured (`BROWSER_URL`),
+`/extract` and `/crawl` give a page to Chromium when its HTML has fewer than 500 characters of
+text and the page has scripts, and read the text the scripts leave. Other pages are read from
+their HTML as before, at the same speed. The Docker Compose files include the browser.
+
+`render_js` in the request decides per call: `"auto"` (the default) as above, `true` to render
+every page (for an app that shows some text before loading the rest), or `false` to never render.
+The MCP tools take it as an optional `render_js` argument. With `"auto"`, a rendered page keeps
+whichever reading has more text; with `true`, the rendered one unless it's empty. A page the
+browser can't render keeps its HTML's text.
+
+**The browser can't reach the network itself.** Siftdog intercepts every request a page makes and
+fetches it with the same checks as any page: public addresses only, checked on every redirect and
+when connecting; the agent's domain rules; the size and time limits. In case anything got past
+the interception, Chromium runs with flags that leave it no DNS, a proxy that leads nowhere
+(local addresses included) and no WebRTC traffic, and Siftdog won't use a browser started without
+them. In Docker it runs in its own container, on a network that reaches only Siftdog's API and has
+no route out or to the Docker host. Chromium's own sandbox can't run in a default Docker
+container, so this container holds no keys or other secrets. The CI tests aim every way a page
+could open a connection (fetch, WebSocket, WebRTC, beacons, preconnect, frames, service workers)
+at a listener on the same machine, and check that nothing arrives.
+
+What a rendered page may load:
+
+- Its scripts, stylesheets and data (fetch, XHR), with `GET` only, so a page can't make Siftdog
+  send a form or write to an API. Apps that load their content with `POST`, such as some search
+  and GraphQL apps, stay empty.
+- At most `RENDER_MAX_REQUESTS` files (100) and 20 MB, within `RENDER_TIMEOUT` (15 seconds).
+- No images, fonts, media, frames, WebSockets or service workers.
+- Nothing from an earlier page: each page gets a new browser context, without cookies or storage.
+
+Every file is held to the agent's domain rules, so a page whose scripts come from a CDN outside
+`allowed_domains` renders without them. The audit record's [`rendered`](#audit-log) list says what
+each page loaded and what was refused. `allow_rendering = false` in a key's
+[policy](#per-key-policy) keeps its pages out of the browser. `/search` and `/map` always read
+pages from their HTML.
+
+Outside Docker, run the browser image and point `BROWSER_URL` at it, or let Siftdog start
+Chromium itself:
+
+```bash
+pip install 'siftdog[browser]' && playwright install chromium
+BROWSER_URL=launch siftdog
+```
+
+A Chromium started this way runs with its sandbox. On Ubuntu 23.10 and later, AppArmor can keep
+the sandbox from starting; Siftdog then says so and reads pages from their HTML. Use the browser
+image there.
 
 ## Configuration
 
@@ -715,7 +782,8 @@ Environment variables (see `.env.example`): `KEY_STORE`, `API_KEYS`, `ALLOW_NO_A
 `SEARCH_PROVIDERS`, `SEARXNG_URL`, `BRAVE_API_KEY`, `EXA_API_KEY`, `MOJEEK_API_KEY`,
 `PARALLEL_API_KEY`, `TAVILY_API_KEY`, `SANITIZE_CONTENT`, `ANSWER_ENABLED`,
 `ANSWER_MODEL`, `ANSWER_EFFORT`, `FETCH_TIMEOUT`, `FETCH_CONCURRENCY`, `FETCH_MAX_BYTES`,
-`ALLOW_PRIVATE_NETWORKS`, `CRAWL_MAX_LIMIT`, `MCP_ALLOWED_HOSTS`, `MCP_STATELESS`.
+`ALLOW_PRIVATE_NETWORKS`, `CRAWL_MAX_LIMIT`, `BROWSER_URL`, `RENDER_TIMEOUT`,
+`RENDER_CONCURRENCY`, `RENDER_MAX_REQUESTS`, `MCP_ALLOWED_HOSTS`, `MCP_STATELESS`.
 
 `MCP_ALLOWED_HOSTS` lists the hostnames the `/mcp` endpoint answers besides `localhost`, for
 example `search.example.com,search.example.com:*`. Requests addressed to any other host get
