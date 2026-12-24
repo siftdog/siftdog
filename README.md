@@ -478,6 +478,14 @@ allows only on localhost (or with `ALLOW_NO_AUTH=true`).
 Differences from hosted Tavily: `instructions` (crawl/map) and `include_image_descriptions` are
 accepted but ignored; relevance scores come from BM25, not a neural reranker.
 
+`include_domains` and `exclude_domains` take a domain however it is written (`example.com`,
+`*.example.com`, `.example.com` or a URL), and match its subdomains. The path and domain filters
+of `/crawl` and `/map` are Python regular expressions of up to 1,000 characters each, at most 100
+in a request. They are checked against each link, and when a link redirects, also against the
+page it leads to: `/crawl` returns that page, and both endpoints follow its links, only if it
+passes too. `/map` lists links as they are written on the page. A pattern too large (very
+large repeat counts), nested too deeply or too slow to match is refused with `400`.
+
 ## Search providers
 
 `SEARCH_PROVIDERS` lists the search backends in the order to try them. If one fails (bad key,
@@ -611,8 +619,10 @@ is on by default and writes to stdout; set `AUDIT_LOG` to a file path to write t
   of exactly the text returned for it. That is `raw_content` for `/extract` and `/crawl`, and
   `content` for `/search`, plus `raw_sha256` for `raw_content` when the request asked for it.
   Hash a saved response to match it to its record, or to show what an agent was given after
-  the page has changed. MCP tools show at most `max_chars` of each page; the hash covers the
-  full text. `/map` returns no page text, so its `results` are plain URLs.
+  the page has changed. MCP tools show at most `max_chars` of each page; `sha256` covers the
+  full text, and a page that was cut also has `truncated_at` (the limit) and `truncated_sha256`,
+  the hash of the text the tool returned. `/map` returns no page text, so its `results` are
+  plain URLs.
 - `fetches` lists every page the server requested for the call, with `final_url` after
   redirects and `outcome` `ok`, `blocked` or `error`.
 - Search records include the query and the effective `include_domains` / `exclude_domains`;

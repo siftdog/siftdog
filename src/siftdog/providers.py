@@ -102,6 +102,15 @@ async def request_json(
         raise ProviderError(f"{name} returned invalid JSON") from e
 
 
+def _keep_what_was_found(name: str, page: int, hits: list, error: ProviderError) -> None:
+    """A later page of results failed (often a rate limit on back-to-back requests): the hits
+    already found are returned, not thrown away with the error. Only the first page's failure
+    fails the search. The message names the backend and status, never the query."""
+    if not hits:
+        raise error
+    log.warning("%s: page %d failed, returning %d results: %s", name, page, len(hits), error)
+
+
 class SearxngProvider:
     """Queries a SearXNG instance's JSON API (requires `json` in search.formats)."""
 
@@ -146,7 +155,11 @@ class SearxngProvider:
         failed: dict[str, None] = {}  # engines SearXNG reported as failing (ordered set)
         # SearXNG pages hold ~10 results; fetch more pages until we have enough.
         for page in range(1, 4):
-            results, page_failed = await self._query({**params, "pageno": page})
+            try:
+                results, page_failed = await self._query({**params, "pageno": page})
+            except ProviderError as e:
+                _keep_what_was_found("SearXNG", page, hits, e)
+                break
             failed.update(dict.fromkeys(page_failed))
             if not results:
                 break
@@ -239,15 +252,19 @@ class BraveProvider:
         hits: list[Hit] = []
         seen: set[str] = set()
         for offset in range(3):  # `offset` is a page index; 3 pages cover any request we make
-            data = await request_json(
-                self._client,
-                "Brave",
-                "GET",
-                self.URL,
-                params={**params, "offset": offset},
-                headers=self._headers,
-                rejects_key=self._rejects_key,
-            )
+            try:
+                data = await request_json(
+                    self._client,
+                    "Brave",
+                    "GET",
+                    self.URL,
+                    params={**params, "offset": offset},
+                    headers=self._headers,
+                    rejects_key=self._rejects_key,
+                )
+            except ProviderError as e:
+                _keep_what_was_found("Brave", offset + 1, hits, e)
+                break
             results = (data.get("web") or {}).get("results") or []
             for r in results:
                 url = r.get("url")
@@ -388,11 +405,15 @@ class MojeekProvider:
         hits: list[Hit] = []
         seen: set[str] = set()
         position = 1  # `s`: 1-based position of the first result wanted
-        for _ in range(4):  # 40 results, the most search.py asks for, at 10 a page
-            data = await request_json(
-                self._client, "Mojeek", "GET", self.URL, params={**params, "s": position}
-            )
-            response = self._checked(data)
+        for page in range(1, 5):  # 40 results, the most search.py asks for, at 10 a page
+            try:
+                data = await request_json(
+                    self._client, "Mojeek", "GET", self.URL, params={**params, "s": position}
+                )
+                response = self._checked(data)
+            except ProviderError as e:
+                _keep_what_was_found("Mojeek", page, hits, e)
+                break
             results = response.get("results") or []
             for r in results:
                 url = r.get("url")

@@ -4,6 +4,7 @@ endpoint over REST and MCP."""
 import errno
 import hashlib
 import os
+import re
 import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -451,6 +452,62 @@ def test_international_domains_match_either_way(rule, host):
 def test_a_rule_that_could_never_match_is_an_error():
     with pytest.raises(PolicyError, match="isn't a domain name"):
         parse_policy("a", {"blocked_domains": ["ok.example", "b\u00ad\u2100.example"]})
+
+
+@pytest.mark.parametrize("empty", ["", " ", ".", "*.", "*.."])
+@pytest.mark.parametrize("key", ["allowed_domains", "blocked_domains"])
+def test_an_empty_domain_entry_is_an_error_not_any_domain(key, empty):
+    # Dropped, it left allowed_domains = () in a [keys.*] section: any domain, over [default]'s.
+    with pytest.raises(PolicyError, match=re.escape(f"{key}: {empty!r} isn't a domain name")):
+        parse_policy("a", {key: ["python.org", empty]})
+    text = f'[default]\nallowed_domains = ["python.org"]\n[keys.a]\nkey = "k1"\n{key} = ["{empty}"]'
+    with pytest.raises(PolicyError, match="isn't a domain name"):
+        PolicySet.load([], policy=text)
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "https://evil.example",
+        "evil.example/",
+        "evil.example/admin",
+        "evil.example:443",
+        "a b.example",
+        "a..b",
+        "user@evil.example",
+    ],
+)
+@pytest.mark.parametrize("key", ["allowed_domains", "blocked_domains"])
+def test_a_rule_that_is_not_a_host_name_is_an_error(key, rule):
+    # Kept, it never matched: a blocked domain stayed open (an allowed one stayed shut).
+    with pytest.raises(PolicyError, match=re.escape(f"{key}: {rule!r} isn't a domain name")):
+        parse_policy("a", {key: [rule]})
+
+
+@pytest.mark.parametrize(
+    "rule, name",
+    [
+        (".internal.example", "internal.example"),
+        ("*.Internal.Example.", "internal.example"),
+        ("localhost", "localhost"),
+        ("10.0.0.1", "10.0.0.1"),
+        ("[::1]", "::1"),
+        ("my_host.example", "my_host.example"),
+    ],
+)
+def test_rules_are_read_however_a_host_is_written(rule, name):
+    blocked = parse_policy("a", {"blocked_domains": [rule]})
+    assert blocked.blocked_domains == (name,)
+    host = f"[{name}]" if ":" in name else name
+    assert not blocked.allows_url(f"https://{host}/") and blocked.allows_url("https://ok.example/")
+    if "." in name and not name[0].isdigit():
+        assert not blocked.allows_url(f"https://sub.{name}/")
+
+
+def test_an_empty_list_of_domains_is_still_no_rule():
+    assert parse_policy("a", {"allowed_domains": [], "blocked_domains": []}).allows_url(
+        "https://any.example/"
+    )
 
 
 # urllib raises ValueError for the first two; httpx refuses the third.

@@ -168,7 +168,7 @@ def redact_record(value: Any) -> Any:
                 done[value] = redact(value)
             return done[value]
         if isinstance(value, dict):
-            hashes = ("sha256", "raw_sha256")
+            hashes = ("sha256", "raw_sha256", "truncated_sha256")
             return {k: v if k in hashes else apply(v) for k, v in value.items()}
         if isinstance(value, (list, tuple)):
             return [apply(v) for v in value]

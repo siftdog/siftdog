@@ -1,12 +1,14 @@
+import hashlib
 import logging
 
 import httpx
 import pytest
-from conftest import PAGES, FakeProvider, mock_transport
+from conftest import PAGES, FakeProvider, mock_transport, records
 from fastapi.testclient import TestClient
 from mcp.client import Client
 
 from siftdog.app import create_app
+from siftdog.audit import AuditLog
 from siftdog.config import Settings
 from siftdog.fetch import Fetcher
 from siftdog.mcp_server import build_mcp
@@ -83,6 +85,46 @@ async def test_extract_truncates_long_pages(mcp_client):
             {"urls": ["https://docs.example.com/install"], "max_chars": 200},
         )
     assert "[... truncated at 200 characters]" in text
+
+
+@pytest.mark.parametrize(
+    "tool, args",
+    [
+        ("siftdog_extract", {"urls": ["https://docs.example.com/install"]}),
+        ("siftdog_crawl", {"url": "https://docs.example.com/install", "max_depth": 1}),
+        ("siftdog_search", {"query": "install", "search_depth": "advanced"}),
+    ],
+)
+async def test_the_audit_log_hashes_the_text_the_agent_got(hits, tmp_path, tool, args):
+    # The log is how a reader checks what the agent read. sha256 stays the whole page's, as
+    # before; a page that was cut also has the hash of the text the tool returned.
+    s = settings()
+    svc = service(hits, s)
+    svc.audit = AuditLog(str(tmp_path / "audit.jsonl"))
+    async with Client(build_mcp(lambda: svc, s)) as client:
+        text, is_error = await call(client, tool, {**args, "max_chars": 200})
+        whole, _ = await call(client, tool, {**args, "max_chars": 50_000})
+    assert not is_error and "[... truncated at 200 characters]" in text
+    cut, full = (r["results"] for r in records(tmp_path / "audit.jsonl"))
+
+    def shown(output: str, url: str) -> str:
+        if tool == "siftdog_search":  # "## 1. title\nurl\nrelevance ...\n\ncontent"
+            output = output.split(f"\n{url}\n", 1)[1].split("\n\n", 1)[1]
+            return output.split("\n\n## ", 1)[0]
+        return output.split(f"## {url}\n\n", 1)[1].split("\n\n## ", 1)[0]
+
+    def sha256(text: str) -> str:
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    assert any("truncated_sha256" in entry for entry in cut)
+    for entry, untouched in zip(cut, full, strict=True):
+        assert entry["sha256"] == untouched["sha256"] == sha256(shown(whole, entry["url"]))
+        if "truncated_sha256" in entry:
+            assert entry["truncated_at"] == 200
+            assert entry["truncated_sha256"] == sha256(shown(text, entry["url"]))
+        else:
+            assert entry["sha256"] == sha256(shown(text, entry["url"]))
+    assert not any("truncated_at" in entry for entry in full)
 
 
 async def test_crawl_and_map(mcp_client):

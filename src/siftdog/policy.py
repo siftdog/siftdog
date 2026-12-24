@@ -31,7 +31,9 @@ Rate limits are counted in memory, per server process, and reset when it restart
 
 import hashlib
 import hmac
+import ipaddress
 import logging
+import re
 import time
 import tomllib
 from collections import deque
@@ -84,8 +86,45 @@ def as_looked_up(domain: str) -> str:
     return domain if domain.isascii() else host_of(f"http://{domain}")
 
 
+# A rule, once looked up, names a host: labels of letters, digits, "-" and "_", or an IP address.
+_HOST = re.compile(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)*")
+_SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*://")
+
+
 def _normalize_domain(domain: str) -> str:
-    return domain.strip().lower().removeprefix("*.").rstrip(".")
+    """A rule's domain: "*.Example.com.", ".example.com" and "example.com" are the same rule."""
+    name = domain.strip().lower().removeprefix("*.").strip(".")
+    return name[1:-1] if name.startswith("[") and name.endswith("]") else name  # an IPv6 address
+
+
+def _is_host(name: str) -> bool:
+    if _HOST.fullmatch(name):
+        return True
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return True
+
+
+def request_domain(domain: str) -> str:
+    """A domain from a request's include_domains or exclude_domains, however it is written
+    ("*.Example.com", ".example.com", "example.com.", "https://example.com/page"), spelled as
+    `host_of` spells hosts: "example.com". "" when no name is left. Policy rules stay stricter
+    (parse_policy refuses what isn't a domain name): a request only narrows its own search."""
+    name = _SCHEME.sub("", domain.strip().lower(), count=1).removeprefix("//")
+    name = re.split(r"[/?#\\]", name, maxsplit=1)[0]
+    name = name.rpartition("@")[2]  # "user:password@", which would reach the audit log unredacted
+    if name.startswith("["):  # an IPv6 address, perhaps with a port
+        name = name[1:].partition("]")[0]
+    else:
+        name = re.sub(r":\d*$", "", name)  # a port
+    return as_looked_up(name.lstrip("*").strip("."))
+
+
+def request_domains(domains: Iterable[str]) -> list[str]:
+    """`request_domain` of each, without the empty ones and repeats."""
+    return list(dict.fromkeys(name for d in domains if (name := request_domain(d))))
 
 
 def domain_in(host: str, domains: Iterable[str]) -> bool:
@@ -151,8 +190,14 @@ def parse_policy(name: str, raw: dict[str, Any], base: Policy = UNRESTRICTED) ->
             domains = raw[key]
             if not isinstance(domains, list) or not all(isinstance(d, str) for d in domains):
                 raise PolicyError(f"[{name}]: {key} must be a list of domain names")
-            names = [d for d in map(_normalize_domain, domains) if d]
-            if wrong := [d for d in names if not as_looked_up(d)]:
+            # An entry that isn't a host name is an error. Skipped, an empty one ("", ".", or a
+            # template variable that wasn't set) could leave allowed_domains allowing every
+            # domain; kept, one with a scheme, path or port would never match, so the domain
+            # wouldn't be blocked.
+            names = list(map(_normalize_domain, domains))
+            if wrong := [
+                d for d, n in zip(domains, names, strict=True) if not _is_host(as_looked_up(n))
+            ]:
                 raise PolicyError(f"[{name}]: {key}: {wrong[0]!r} isn't a domain name")
             values[key] = tuple(map(as_looked_up, names))
     if "endpoints" in raw:

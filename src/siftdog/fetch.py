@@ -14,6 +14,7 @@
 import asyncio
 import ipaddress
 import socket
+import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlsplit
@@ -29,6 +30,12 @@ from .leaks import scan_all
 
 MAX_REDIRECTS = 5
 TEXT_TYPES = ("text/html", "application/xhtml+xml", "text/plain", "application/xml", "text/xml")
+# Compressed bodies are inflated here, not by httpx (see `_Inflater`), so only these are asked for.
+ACCEPT_ENCODING = "gzip, deflate"
+_WBITS = {"gzip": 16 + zlib.MAX_WBITS, "x-gzip": 16 + zlib.MAX_WBITS, "deflate": zlib.MAX_WBITS}
+# Compressions this server can't read. Other values ("identity", or "UTF-8" and the like from a
+# misconfigured server) are ignored, as httpx and browsers ignore them.
+_UNREAD = {"br", "zstd", "compress", "x-compress"}
 
 
 BLOCKED = "blocked by this key's domain policy"
@@ -42,7 +49,36 @@ class FetchError(Exception):
 class Page:
     url: str  # final URL after redirects
     html: str
-    content_type: str
+    content_type: str  # lower case, without parameters
+
+
+class _Inflater:
+    """Decompresses a body without ever making more than `room` bytes of output. httpx inflates
+    each network chunk in full before the size limit can be checked, and stacks a decoder for
+    each coding in `Content-Encoding: gzip, gzip`: a few hundred bytes could become gigabytes."""
+
+    def __init__(self, coding: str):
+        self._coding = coding
+        self._first = True
+        self._decompressor = zlib.decompressobj(_WBITS[coding])
+
+    def feed(self, data: bytes, room: int) -> bytes:
+        """Up to room + 1 bytes of output: more than `room` means the body is too large."""
+        first, self._first = self._first, False
+        try:
+            return self._decompressor.decompress(data, room + 1)  # max_length 0 means no limit
+        except zlib.error:
+            if not (first and self._coding == "deflate"):
+                raise FetchError("could not decompress the response") from None
+        # Some servers send raw deflate data without the zlib header (as httpx also allows).
+        self._decompressor = zlib.decompressobj(-zlib.MAX_WBITS)
+        return self.feed(data, room)
+
+    def flush(self) -> bytes:
+        try:
+            return self._decompressor.flush()
+        except zlib.error:
+            raise FetchError("could not decompress the response") from None
 
 
 # IPv6 prefixes whose last 32 bits are an IPv4 address the packet reaches: NAT64's well-known
@@ -176,7 +212,10 @@ class Fetcher:
                     url,
                     follow_redirects=False,
                     timeout=self._settings.fetch_timeout,
-                    headers={"User-Agent": self._settings.user_agent},
+                    headers={
+                        "User-Agent": self._settings.user_agent,
+                        "Accept-Encoding": ACCEPT_ENCODING,
+                    },
                 ) as resp:
                     if resp.is_redirect:
                         location = resp.headers.get("location")
@@ -192,7 +231,8 @@ class Fetcher:
                         continue
                     if resp.status_code >= 400:
                         raise FetchError(f"HTTP {resp.status_code}")
-                    content_type = resp.headers.get("content-type", "").split(";")[0].strip()
+                    content_type = resp.headers.get("content-type", "")
+                    content_type = content_type.split(";")[0].strip().lower()  # case-insensitive
                     if content_type and not content_type.startswith(TEXT_TYPES):
                         raise FetchError(f"unsupported content type: {content_type}")
                     body = await self._read_limited(resp, content_type)
@@ -202,14 +242,36 @@ class Fetcher:
         raise FetchError("too many redirects")
 
     async def _read_limited(self, resp: httpx.Response, content_type: str) -> str:
+        """The body, decoded, refused past FETCH_MAX_BYTES: that limit applies to the body after
+        decompression, and decompression stops as soon as it is passed."""
+        limit = self._settings.fetch_max_bytes
+        encoding = resp.headers.get("content-encoding", "").lower()
+        codings = [c for c in map(str.strip, encoding.split(",")) if c in _WBITS or c in _UNREAD]
+        if len(codings) > 1 or (codings and codings[0] in _UNREAD):
+            raise FetchError(f"unsupported content encoding: {', '.join(codings)}")
+        if resp.is_stream_consumed:  # a body given in memory, as httpx.MockTransport gives it
+            if len(resp.content) > limit:
+                raise FetchError("response too large")
+            return self._decode(resp.content, content_type, resp)
+        inflater = _Inflater(codings[0]) if codings else None
         chunks, size = [], 0
-        async for chunk in resp.aiter_bytes():
+        async for raw in resp.aiter_raw():
+            chunk = inflater.feed(raw, limit - size) if inflater else raw
             size += len(chunk)
-            if size > self._settings.fetch_max_bytes:
+            if size > limit:
                 raise FetchError("response too large")
             chunks.append(chunk)
+        if inflater and (rest := inflater.flush()):
+            size += len(rest)
+            if size > limit:
+                raise FetchError("response too large")
+            chunks.append(rest)
+        return self._decode(b"".join(chunks), content_type, resp)
+
+    @staticmethod
+    def _decode(body: bytes, content_type: str, resp: httpx.Response) -> str:
         try:
-            return charsets.decode(b"".join(chunks), content_type, resp.charset_encoding)
+            return charsets.decode(body, content_type, resp.charset_encoding)
         except charsets.UnsupportedCharset as e:
             raise FetchError(str(e)) from None
 

@@ -241,16 +241,21 @@ def strip_hidden_html(html: str) -> tuple[str, int]:
         tree = parse_html(html)
     except (ValueError, lxml.etree.ParserError):
         return "", 0
+    # The element parse_html returns is the page's <html>, or for a page that doesn't start
+    # with <html> or a doctype, its body's only element (or the body itself). If it or anything
+    # it is inside (<html>, <body>) is hidden, nothing on the page shows; it has no parent here
+    # to be dropped from.
+    if any(_is_hidden(el) for el in (tree, *tree.iterancestors())):
+        return "", 1 if tree.text_content().strip() else 0
     hidden = [el for el in tree.iter() if isinstance(el, lxml.html.HtmlElement) and _is_hidden(el)]
     # Skip elements inside another hidden element: dropping the ancestor removes them anyway.
     hidden_set = set(hidden)
     roots = [el for el in hidden if not any(a in hidden_set for a in el.iterancestors())]
     with_text = sum(1 for el in roots if el.text_content().strip())
-    for el in roots:
-        if el.getparent() is not None:
-            el.drop_tree()  # keeps the element's tail text, which is outside it
     if not roots:
         return html, 0
+    for el in roots:
+        el.drop_tree()  # keeps the element's tail text, which is outside it
     return lxml.html.tostring(tree, encoding="unicode"), with_text
 
 

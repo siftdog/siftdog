@@ -5,6 +5,7 @@ import pytest
 from conftest import FakeProvider, mock_transport, records
 from fastapi.testclient import TestClient
 
+from siftdog.answer import AnswerError
 from siftdog.app import create_app
 from siftdog.audit import AuditLog
 from siftdog.config import Settings
@@ -34,11 +35,11 @@ class FakeMeter:
 
 @pytest.fixture
 def serve(hits, tmp_path):
-    def _serve(meter, provider=None, policy=""):
+    def _serve(meter, provider=None, policy="", answerer=None):
         settings = Settings(allow_private_networks=True, _env_file=None)
         fetcher = Fetcher(httpx.AsyncClient(transport=mock_transport()), settings)
         audit = AuditLog(str(tmp_path / "audit.jsonl"))
-        service = SearchService(provider or FakeProvider(hits), fetcher, None, audit)
+        service = SearchService(provider or FakeProvider(hits), fetcher, answerer, audit)
         policies = PolicySet.load([], policy=policy)
         return TestClient(create_app(settings, service, policies, meter=meter))
 
@@ -78,6 +79,21 @@ def test_a_failed_search_settles_at_zero(serve):
     with serve(meter, Down([])) as api:
         assert api.post("/search", json={"query": "q"}).status_code == 502
     assert meter.calls[-1] == ("settled", 0)
+
+
+@pytest.mark.parametrize("answers", [True, False])
+def test_a_search_whose_answer_fails_settles_at_zero(serve, answers):
+    class Answerer:
+        async def generate(self, query, results, depth):
+            if not answers:
+                raise AnswerError("Anthropic API error 529")
+            return "an answer"
+
+    meter = FakeMeter()
+    with serve(meter, answerer=Answerer()) as api:
+        resp = api.post("/search", json={"query": "q", "include_answer": True})
+    assert resp.status_code == (200 if answers else 502)
+    assert meter.calls[-1] == ("settled", 1 if answers else 0)
 
 
 def test_a_request_the_rules_refuse_never_reaches_the_meter(serve):

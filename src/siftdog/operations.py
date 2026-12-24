@@ -8,13 +8,12 @@ written to the audit log (on by default; AUDIT_LOG=off turns it off).
 
 import asyncio
 import logging
-import re
 import time
 
 from .answer import AnswerError
-from .audit import audited, note_leaks, returned
+from .audit import audited, note_leaks, note_truncated, returned
 from .config import Settings
-from .crawl import normalize_start_url, traverse
+from .crawl import FilterError, normalize_start_url, traverse
 from .extract import extract
 from .fetch import BLOCKED, FetchError
 from .leaks import TOO_LONG, scan_all
@@ -31,7 +30,7 @@ from .models import (
     SearchRequest,
     SearchResponse,
 )
-from .policy import UNRESTRICTED, Policy, as_looked_up, host_of
+from .policy import UNRESTRICTED, Policy, host_of, request_domains
 from .providers import ProviderError
 from .search import SearchService
 
@@ -46,6 +45,29 @@ class OperationError(Exception):
         self.status = status
         self.message = message
         self.headers = headers
+
+
+def clip(text: str, max_chars: int) -> str:
+    """Page text cut to `max_chars` (MCP's limit per page), with a note saying so."""
+    if len(text) <= max_chars:
+        return text
+    return text[:max_chars].rstrip() + f"\n\n[... truncated at {max_chars} characters]"
+
+
+def _truncated(results: list, entries: list[dict], field: str, max_chars: int | None) -> list:
+    """`results` with each one's `field` cut to `max_chars`. The audit entries keep the whole
+    text's hash in `sha256`, and add the hash of what the caller got for each page that was cut."""
+    if max_chars is None:
+        return results
+    cut = []
+    for result, entry in zip(results, entries, strict=True):
+        text = getattr(result, field)
+        if text is not None and len(text) > max_chars:
+            shown = clip(text, max_chars)
+            note_truncated(entry, max_chars, shown)
+            result = result.model_copy(update={field: shown})
+        cut.append(result)
+    return cut
 
 
 def key_id(policy: Policy) -> dict[str, str]:
@@ -89,32 +111,39 @@ def scope_search(req: SearchRequest, policy: Policy) -> SearchRequest:
     """Narrow a search to the policy's domains: include_domains keeps only the domains the key
     may reach (or is set to the allowed domains), and blocked domains are added to
     exclude_domains. include_domains naming no domain in reach is refused before the search is
-    sent. The query's own site: operators are left to the search backend: whether one reads
+    sent. Domains are reduced to their names first ("*.a.com", "https://a.com/" -> "a.com").
+    The query's own site: operators are left to the search backend: whether one reads
     them, and how, can't be told from the text (`-(site:a OR site:b)`, quotes, `site:a.com,`)."""
-    include = req.include_domains
+    include = request_domains(req.include_domains)
+    if req.include_domains and not include:  # dropped, it would widen the search to every site
+        raise OperationError(400, "include_domains has no domain name in it")
     if include and policy.restricts_domains:
-        include = [d for d in include if policy.allows_host(as_looked_up(d.strip()))]
+        include = [d for d in include if policy.allows_host(d)]
         if not include:
             raise OperationError(
                 403, f"include_domains are outside the domains key '{policy.name}' may reach"
             )
     if policy.allowed_domains and not include:
         include = list(policy.allowed_domains)
-    exclude = [*req.exclude_domains, *policy.blocked_domains]
+    exclude = list(dict.fromkeys([*request_domains(req.exclude_domains), *policy.blocked_domains]))
     return req.model_copy(update={"include_domains": include, "exclude_domains": exclude})
 
 
 async def run_search(
-    service: SearchService, req: SearchRequest, policy: Policy = UNRESTRICTED
+    service: SearchService,
+    req: SearchRequest,
+    policy: Policy = UNRESTRICTED,
+    *,
+    max_chars: int | None = None,
 ) -> SearchResponse:
+    """`max_chars` cuts each result's content (MCP tools show no raw_content); see `clip`."""
     async with audited(
         service.audit, "search", policy.name, **key_id(policy), query=req.query
     ) as record:
         resp = await _search(service, req, policy, record)
-        record.update(
-            results=[returned(r.url, r.content, r.raw_content) for r in resp.results],
-            answer=resp.answer is not None,
-        )
+        entries = [returned(r.url, r.content, r.raw_content) for r in resp.results]
+        resp.results = _truncated(resp.results, entries, "content", max_chars)
+        record.update(results=entries, answer=resp.answer is not None)
         return resp
 
 
@@ -144,15 +173,14 @@ async def _search(
             # ProviderError messages name the backend and status, never the query or the key.
             log.warning("search failed: %s", e)
             raise OperationError(502, str(e)) from e
+        answer = None
+        if req.include_answer:
+            depth = req.include_answer if isinstance(req.include_answer, str) else "basic"
+            try:
+                answer = await service.answerer.generate(req.query, results, depth)
+            except AnswerError as e:  # the caller gets no results either, so it isn't counted
+                raise OperationError(502, f"answer generation failed: {e}") from e
         count(1)
-
-    answer = None
-    if req.include_answer:
-        depth = req.include_answer if isinstance(req.include_answer, str) else "basic"
-        try:
-            answer = await service.answerer.generate(req.query, results, depth)
-        except AnswerError as e:
-            raise OperationError(502, f"answer generation failed: {e}") from e
 
     return SearchResponse(
         query=req.query,
@@ -164,8 +192,13 @@ async def _search(
 
 
 async def run_extract(
-    service: SearchService, req: ExtractRequest, policy: Policy = UNRESTRICTED
+    service: SearchService,
+    req: ExtractRequest,
+    policy: Policy = UNRESTRICTED,
+    *,
+    max_chars: int | None = None,
 ) -> ExtractResponse:
+    """`max_chars` cuts each page's raw_content; see `clip`."""
     requested = [req.urls] if isinstance(req.urls, str) else req.urls
     async with audited(
         service.audit, "extract", policy.name, **key_id(policy), urls=requested[:MAX_URLS]
@@ -173,9 +206,10 @@ async def run_extract(
         if len(requested) > MAX_URLS:  # refused, so there's no need to list them all
             record["urls_left_out"] = len(requested) - MAX_URLS
         resp = await _extract(service, req, policy, requested)
+        entries = [returned(r.url, r.raw_content) for r in resp.results]
+        resp.results = _truncated(resp.results, entries, "raw_content", max_chars)
         record.update(
-            results=[returned(r.url, r.raw_content) for r in resp.results],
-            failed=[{"url": f.url, "error": f.error} for f in resp.failed_results],
+            results=entries, failed=[{"url": f.url, "error": f.error} for f in resp.failed_results]
         )
         return resp
 
@@ -241,15 +275,21 @@ async def scope_traversal(
 
 
 async def run_crawl(
-    service: SearchService, settings: Settings, req: CrawlRequest, policy: Policy = UNRESTRICTED
+    service: SearchService,
+    settings: Settings,
+    req: CrawlRequest,
+    policy: Policy = UNRESTRICTED,
+    *,
+    max_chars: int | None = None,
 ) -> CrawlResponse:
+    """`max_chars` cuts each page's raw_content; see `clip`."""
     async with audited(
         service.audit, "crawl", policy.name, **key_id(policy), url=req.url
     ) as record:
         resp = await _crawl(service, settings, req, policy)
-        record.update(
-            limit=req.limit, results=[returned(r.url, r.raw_content) for r in resp.results]
-        )
+        entries = [returned(r.url, r.raw_content) for r in resp.results]
+        resp.results = _truncated(resp.results, entries, "raw_content", max_chars)
+        record.update(limit=req.limit, results=entries)
         return resp
 
 
@@ -268,8 +308,8 @@ async def _crawl(
                 advanced=req.extract_depth == "advanced",
                 allow=policy.allows_url,
             )
-        except re.error as e:
-            raise OperationError(400, f"invalid path/domain regex: {e}") from e
+        except FilterError as e:
+            raise OperationError(400, str(e)) from e
         docs = [d for d in docs if d.content]
         count(len(docs))
     return CrawlResponse(
@@ -303,8 +343,8 @@ async def _map(
             base_url, urls, _ = await traverse(
                 req, service.fetcher, fetch_leaves=False, allow=policy.allows_url
             )
-        except re.error as e:
-            raise OperationError(400, f"invalid path/domain regex: {e}") from e
+        except FilterError as e:
+            raise OperationError(400, str(e)) from e
         count(len(urls))
     return MapResponse(
         base_url=base_url, results=urls, response_time=round(time.perf_counter() - start, 2)
