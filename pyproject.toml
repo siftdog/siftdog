@@ -43,6 +43,9 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-asyncio>=0.24", "pyyaml>=6", "ruff==0.16.9"]
+# JavaScript rendering (BROWSER_URL, see render.py). Talks to a Chromium; to start one here
+# (BROWSER_URL=launch) also run `playwright install chromium`.
+browser = ["playwright>=1.49"]
 # Official Tavily clients, for tests/test_tavily_sdk.py (unpinned: the compat workflow tests the latest)
 compat = ["tavily-python", "langchain-tavily"]
 

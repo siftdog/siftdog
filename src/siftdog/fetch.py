@@ -9,14 +9,21 @@
    refuses if any address is non-public, and connects to the address it checked. A DNS answer
    that changes between check and connect (DNS rebinding) therefore can't reach an internal
    address. TLS still verifies the certificate against the URL's hostname.
+
+The files a page asks for while the browser renders it (render.py) come through here too, with
+`fetch_resource`: the browser opens no connection of its own.
 """
 
 import asyncio
 import ipaddress
 import socket
 import zlib
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from contextlib import aclosing
+from dataclasses import dataclass, field
+from functools import partial
+from http.cookiejar import CookieJar, DefaultCookiePolicy
+from typing import TypeVar
 from urllib.parse import urljoin, urlsplit
 
 import anyio
@@ -39,6 +46,9 @@ _UNREAD = {"br", "zstd", "compress", "x-compress"}
 
 
 BLOCKED = "blocked by this key's domain policy"
+TOO_LARGE = "response too large"
+
+T = TypeVar("T")
 
 
 class FetchError(Exception):
@@ -50,6 +60,111 @@ class Page:
     url: str  # final URL after redirects
     html: str
     content_type: str  # lower case, without parameters
+    public: bool = True  # False when it came from a private address (ALLOW_PRIVATE_NETWORKS)
+    # The Set-Cookie headers for its host, its redirects' included, for the browser that renders it.
+    set_cookies: list[str] = field(default_factory=list)
+
+
+# Response headers a Resource leaves out: the body is given whole and already decompressed.
+_BODY_HEADERS = {"content-encoding", "content-length", "transfer-encoding", "connection"}
+
+
+@dataclass
+class Resource:
+    """A file a page asked for while being rendered (a script, data, a stylesheet), for the
+    browser: the body as the server sent it, decompressed."""
+
+    url: str  # final URL after redirects
+    status: int
+    headers: list[tuple[str, str]]  # lower-case names; without _BODY_HEADERS or Set-Cookie
+    body: bytes
+    public: bool = True  # as in Page
+    redirected: bool = False
+    set_cookies: list["SetCookie"] = field(default_factory=list)  # its redirects' included
+
+
+@dataclass
+class SetCookie:
+    """A Set-Cookie header, and the URL that sent it."""
+
+    url: str
+    header: str
+
+    def for_host(self, host: str) -> str | None:
+        """The header as `host` could have sent it, or None when the cookie isn't sent there:
+        only a Domain attribute shares a cookie with other hosts, and only one that covers the
+        host that set it."""
+        parts = urlsplit(self.url)
+        attributes = {}
+        for attribute in self.header.split(";")[1:]:
+            name, _, value = attribute.partition("=")
+            attributes[name.strip().lower()] = value.strip()
+        if parts.hostname != host:
+            domain = attributes.get("domain", "").removeprefix(".").lower()
+            if not domain or not all(
+                h == domain or h.endswith(f".{domain}") for h in (parts.hostname, host)
+            ):
+                return None
+        if attributes.get("path", "").startswith("/"):
+            return self.header
+        # Without a Path, a cookie is for the folder of the URL that set it.
+        return f"{self.header}; Path={parts.path.rpartition('/')[0] or '/'}"
+
+
+def cookies_for(url: str, set_cookies: list[SetCookie]) -> list[str]:
+    """The Set-Cookie headers to give a browser with the answer for `url`."""
+    host = urlsplit(url).hostname or ""
+    return [header for c in set_cookies if (header := c.for_host(host)) is not None]
+
+
+# Request headers that log in to the site they were meant for, dropped when it redirects elsewhere.
+_CREDENTIALS = {"authorization", "cookie"}
+_PORTS = {"http": 80, "https": 443}
+
+
+def _origin(url: str) -> tuple[str, str | None, int | None]:
+    parts = urlsplit(url)
+    return parts.scheme, parts.hostname, parts.port or _PORTS.get(parts.scheme)
+
+
+def _without_credentials(headers: dict[str, str]) -> dict[str, str]:
+    return {name: value for name, value in headers.items() if name.lower() not in _CREDENTIALS}
+
+
+def _join_cookies(browser: str, ours: str) -> str:
+    """A Cookie header with the browser's cookies and those set since, during the same fetch,
+    which replace the browser's of the same name."""
+    new = ours.split("; ") if ours else []
+    names = {cookie.partition("=")[0] for cookie in new}
+    kept = [c for c in browser.split("; ") if c.partition("=")[0] not in names]
+    return "; ".join(kept + new)
+
+
+@dataclass
+class ByteBudget:
+    """What the files of one rendered page may add up to. They load in parallel and share it:
+    every byte read counts as it arrives (after decompression), whether or not its file is kept."""
+
+    limit: int
+    used: int = 0
+
+    @property
+    def left(self) -> int:
+        return max(0, self.limit - self.used)
+
+    @property
+    def error(self) -> str:
+        return f"over {self.limit:,} bytes for the page"
+
+    def check(self) -> None:
+        """Refuse to start a file when nothing is left."""
+        if self.used >= self.limit:
+            raise FetchError(self.error)
+
+    def spend(self, size: int) -> None:
+        self.used += size
+        if self.used > self.limit:
+            raise FetchError(self.error)
 
 
 class _Inflater:
@@ -173,8 +288,21 @@ def public_only_transport(backend: httpcore.AsyncNetworkBackend | None = None):
 
 
 class Fetcher:
-    def __init__(self, client: httpx.AsyncClient, settings: Settings):
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        settings: Settings,
+        public_client: httpx.AsyncClient | None = None,
+    ):
+        """`public_client` runs over `public_only_transport()`, for `fetch_resource`'s
+        `public_only`; it is needed only when `client` doesn't (ALLOW_PRIVATE_NETWORKS)."""
+        # All keys share these clients, so they must never keep a cookie: a site could link the
+        # requests of different keys, and one key could be shown pages from another's session.
+        # Cookies last for one fetch (see `_follow`).
+        for shared in filter(None, (client, public_client)):
+            shared.cookies = CookieJar(policy=DefaultCookiePolicy(allowed_domains=()))
         self._client = client
+        self._public_client = public_client or client
         self._settings = settings
         self.sanitize = settings.sanitize_content  # read by callers of extract()
         self._semaphore = asyncio.Semaphore(settings.fetch_concurrency)
@@ -203,70 +331,209 @@ class Fetcher:
         except TimeoutError:
             raise FetchError(f"timed out after {timeout:g}s") from None
 
+    async def fetch_resource(
+        self,
+        url: str,
+        allow: Callable[[str], bool] | None = None,
+        headers: dict[str, str] | None = None,
+        budget: ByteBudget | None = None,
+        public_only: bool = False,
+        visit: Callable[[str], None] | None = None,
+    ) -> Resource:
+        """A file a page asks for while the browser renders it (see render.py), checked like a
+        page: the address on every redirect hop and at connect time, `allow`, FETCH_MAX_BYTES
+        and FETCH_TIMEOUT. `budget` is what the page's files may still load between them; with
+        none left, the file isn't requested. Any content type is read, and an error status is
+        passed on rather than refused: the page's scripts may handle it. With `public_only`,
+        private addresses are refused even with ALLOW_PRIVATE_NETWORKS. Not written to the audit
+        log's `fetches`: render.py records a summary per page, with the hosts `visit` is told of
+        (each hop's URL, before it is requested). `headers` are the browser's, already filtered by
+        the renderer."""
+        if budget is not None:
+            budget.check()
+        hops = 0
+        set_cookies: list[SetCookie] = []
+
+        def on_hop(hop: str) -> None:
+            nonlocal hops
+            hops += 1
+            if visit is not None:
+                visit(hop)
+
+        timeout = self._settings.fetch_timeout
+        try:
+            async with asyncio.timeout(timeout):
+                resource = await self._follow(
+                    url,
+                    allow,
+                    partial(self._read_resource, budget=budget),
+                    headers=headers,
+                    public_only=public_only,
+                    visit=on_hop,
+                    set_cookies=set_cookies,
+                )
+                resource.redirected = hops > 1
+                resource.set_cookies = set_cookies
+                return resource
+        except TimeoutError:
+            raise FetchError(f"timed out after {timeout:g}s") from None
+
     async def _fetch(self, url: str, allow: Callable[[str], bool] | None = None) -> Page:
+        set_cookies: list[SetCookie] = []
+        page = await self._follow(url, allow, self._read_page, set_cookies=set_cookies)
+        page.set_cookies = cookies_for(page.url, set_cookies)
+        return page
+
+    async def _follow(
+        self,
+        url: str,
+        allow: Callable[[str], bool] | None,
+        read: Callable[[httpx.Response], Awaitable[T]],
+        headers: dict[str, str] | None = None,
+        public_only: bool = False,
+        visit: Callable[[str], None] | None = None,
+        set_cookies: list[SetCookie] | None = None,
+    ) -> T:
+        """GET `url`, following redirects by hand so each hop is checked, and `read` the final
+        response while it is open. `set_cookies` is filled with the Set-Cookie headers of every
+        hop."""
+        client = self._public_client if public_only else self._client
+        headers = headers or {}
+        cookies = httpx.Cookies()  # for this fetch only: some sites set one and redirect
         for _ in range(MAX_REDIRECTS + 1):
-            await self._check_url(url, allow)
+            await self._check_url(url, allow, public_only)
+            if visit is not None:
+                visit(url)
             try:
-                async with self._client.stream(
+                request = client.build_request(
                     "GET",
                     url,
-                    follow_redirects=False,
                     timeout=self._settings.fetch_timeout,
-                    headers={
-                        "User-Agent": self._settings.user_agent,
-                        "Accept-Encoding": ACCEPT_ENCODING,
-                    },
-                ) as resp:
+                    headers=httpx.Headers(
+                        {
+                            **headers,
+                            "User-Agent": self._settings.user_agent,
+                            "Accept-Encoding": ACCEPT_ENCODING,
+                        },
+                        encoding="utf-8",
+                    ),
+                )
+                # Cookies can hold any text, and httpx would refuse to add one that isn't ASCII.
+                request.headers.encoding = "utf-8"
+                browser_cookies = request.headers.pop("cookie", "")
+                cookies.set_cookie_header(request)
+                if browser_cookies:
+                    ours = request.headers.get("cookie", "")
+                    request.headers["cookie"] = _join_cookies(browser_cookies, ours)
+                resp = await client.send(request, stream=True, follow_redirects=False)
+                async with aclosing(resp):
+                    cookies.extract_cookies(resp)
+                    if set_cookies is not None:
+                        sent = resp.headers.get_list("set-cookie")
+                        set_cookies += [SetCookie(str(resp.url), header) for header in sent]
                     if resp.is_redirect:
                         location = resp.headers.get("location")
                         if not location:
                             raise FetchError(f"redirect without location ({resp.status_code})")
                         try:
-                            url = urljoin(url, location)
+                            target = urljoin(url, location)
+                            if _origin(target) != _origin(url):  # as browsers do
+                                headers = _without_credentials(headers)
+                            url = target
                         except ValueError as e:  # e.g. an unclosed IPv6 bracket: http://[x
                             raise FetchError(f"invalid redirect location: {e}") from e
                         # Recorded, never refused: the site wrote this URL, not the agent.
                         found = await scan_all(url)
                         note_leaks([k.describe("redirect", "recorded") for k in found if k.secret])
                         continue
-                    if resp.status_code >= 400:
-                        raise FetchError(f"HTTP {resp.status_code}")
-                    content_type = resp.headers.get("content-type", "")
-                    content_type = content_type.split(";")[0].strip().lower()  # case-insensitive
-                    if content_type and not content_type.startswith(TEXT_TYPES):
-                        raise FetchError(f"unsupported content type: {content_type}")
-                    body = await self._read_limited(resp, content_type)
-                    return Page(url=str(resp.url), html=body, content_type=content_type)
-            except (httpx.HTTPError, httpx.InvalidURL) as e:
+                    return await read(resp)
+            except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as e:
                 raise FetchError(f"{type(e).__name__}: {e}") from e
         raise FetchError("too many redirects")
 
-    async def _read_limited(self, resp: httpx.Response, content_type: str) -> str:
-        """The body, decoded, refused past FETCH_MAX_BYTES: that limit applies to the body after
-        decompression, and decompression stops as soon as it is passed."""
-        limit = self._settings.fetch_max_bytes
+    async def _read_page(self, resp: httpx.Response) -> Page:
+        if resp.status_code >= 400:
+            raise FetchError(f"HTTP {resp.status_code}")
+        content_type = resp.headers.get("content-type", "")
+        content_type = content_type.split(";")[0].strip().lower()  # case-insensitive
+        if content_type and not content_type.startswith(TEXT_TYPES):
+            raise FetchError(f"unsupported content type: {content_type}")
+        public = await self._came_from_public(resp)
+        body = await self._read_limited(resp, self._settings.fetch_max_bytes)
+        return Page(
+            url=str(resp.url),
+            html=self._decode(body, content_type, resp),
+            content_type=content_type,
+            public=public,
+        )
+
+    async def _came_from_public(self, resp: httpx.Response) -> bool:
+        """Whether a response is a public site's. It matters with ALLOW_PRIVATE_NETWORKS, when the
+        page is rendered: a public site's scripts mustn't read private ones. Private means the
+        address connected to is, so a DNS answer that changes later can't make a public page pass
+        for a private one, and the URL's host is too (the address may be an HTTP
+        proxy's). Call it before reading the body: the connection, and its address, can be gone
+        after."""
+        if not (self._settings.allow_private_networks and self._settings.browser_url):
+            return True  # nothing private can be fetched, or nothing is rendered
+        stream = resp.extensions.get("network_stream")
+        address = stream.get_extra_info("server_addr") if stream is not None else None
+        if not address or _is_public(address[0]):
+            return True
+        try:
+            ips = await _resolve(resp.url.host, resp.url.port or 0)
+        except (OSError, UnicodeError):
+            return True
+        return all(map(_is_public, ips))
+
+    async def _read_resource(self, resp: httpx.Response, budget: ByteBudget | None) -> Resource:
+        public = await self._came_from_public(resp)
+        body = await self._read_limited(resp, self._settings.fetch_max_bytes, budget)
+        headers = [
+            (name.lower(), value)
+            for name, value in resp.headers.multi_items()
+            if name.lower() not in _BODY_HEADERS and name.lower() != "set-cookie"
+        ]
+        return Resource(
+            url=str(resp.url),
+            status=resp.status_code,
+            headers=headers,
+            body=body,
+            public=public,
+        )
+
+    async def _read_limited(
+        self, resp: httpx.Response, limit: int, budget: ByteBudget | None = None
+    ) -> bytes:
+        """The body, refused past `limit` bytes, or once `budget` runs out: both apply to the body
+        after decompression, and decompression stops as soon as either is passed."""
+
+        def count(chunk: bytes, size: int) -> int:
+            if budget is not None:
+                budget.spend(len(chunk))
+            if size + len(chunk) > limit:
+                raise FetchError(TOO_LARGE)
+            return size + len(chunk)
+
         encoding = resp.headers.get("content-encoding", "").lower()
         codings = [c for c in map(str.strip, encoding.split(",")) if c in _WBITS or c in _UNREAD]
         if len(codings) > 1 or (codings and codings[0] in _UNREAD):
             raise FetchError(f"unsupported content encoding: {', '.join(codings)}")
         if resp.is_stream_consumed:  # a body given in memory, as httpx.MockTransport gives it
-            if len(resp.content) > limit:
-                raise FetchError("response too large")
-            return self._decode(resp.content, content_type, resp)
+            count(resp.content, 0)
+            return resp.content
         inflater = _Inflater(codings[0]) if codings else None
         chunks, size = [], 0
         async for raw in resp.aiter_raw():
-            chunk = inflater.feed(raw, limit - size) if inflater else raw
-            size += len(chunk)
-            if size > limit:
-                raise FetchError("response too large")
+            # No await between reading what's left and spending it: other files share the budget.
+            room = limit - size if budget is None else min(limit - size, budget.left)
+            chunk = inflater.feed(raw, room) if inflater else raw
+            size = count(chunk, size)
             chunks.append(chunk)
         if inflater and (rest := inflater.flush()):
-            size += len(rest)
-            if size > limit:
-                raise FetchError("response too large")
+            count(rest, size)
             chunks.append(rest)
-        return self._decode(b"".join(chunks), content_type, resp)
+        return b"".join(chunks)
 
     @staticmethod
     def _decode(body: bytes, content_type: str, resp: httpx.Response) -> str:
@@ -275,7 +542,9 @@ class Fetcher:
         except charsets.UnsupportedCharset as e:
             raise FetchError(str(e)) from None
 
-    async def _check_url(self, url: str, allow: Callable[[str], bool] | None = None) -> None:
+    async def _check_url(
+        self, url: str, allow: Callable[[str], bool] | None = None, public_only: bool = False
+    ) -> None:
         try:
             parts = urlsplit(url)
             port = parts.port  # ValueError when out of range or not a number
@@ -285,7 +554,7 @@ class Fetcher:
             raise FetchError("only absolute http(s) URLs are supported")
         if allow is not None and not allow(url):
             raise FetchError(BLOCKED)
-        if self._settings.allow_private_networks:
+        if self._settings.allow_private_networks and not public_only:
             return
         try:
             infos = await asyncio.get_running_loop().getaddrinfo(

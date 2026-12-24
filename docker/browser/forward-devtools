@@ -1,0 +1,7 @@
+#!/bin/sh
+# Chromium listens for DevTools on loopback only (it no longer honours
+# --remote-debugging-address), so the API reaches it through this forwarder on port 9222.
+# The browser itself is the command: CMD in the Dockerfile.
+set -e
+socat TCP-LISTEN:9222,fork,reuseaddr TCP:127.0.0.1:9221 &
+exec "$@"

@@ -55,3 +55,39 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: ./examples/only-door/run.sh
+
+  browser:
+    # JavaScript rendering with a real Chromium: tests/test_render.py's browser tests. First the
+    # image the Compose files run, on the runner's own network, so that only its flags stand
+    # between a page and the test's listener on 127.0.0.1; then one Playwright starts.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install -e ".[dev,browser]"
+      - run: docker build -t siftdog-browser:ci docker/browser
+      - name: Start the browser image
+        run: |
+          docker run -d --init --network host --read-only --tmpfs /tmp --cap-drop ALL \
+            --security-opt no-new-privileges:true siftdog-browser:ci
+          for _ in $(seq 30); do
+            curl -sf http://127.0.0.1:9222/json/version && exit 0
+            sleep 1
+          done
+          exit 1
+      - name: Tests with the image's browser
+        run: pytest tests/test_render.py
+        env:
+          SIFTDOG_TEST_BROWSER_URL: http://127.0.0.1:9222
+      # BROWSER_URL=launch keeps Chromium's sandbox on, which needs the unprivileged user
+      # namespaces Ubuntu 24.04 restricts.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - run: playwright install --with-deps --only-shell chromium
+      - name: Tests with a browser started here
+        run: pytest tests/test_render.py
+        env:
+          SIFTDOG_BROWSER_TESTS: "1"

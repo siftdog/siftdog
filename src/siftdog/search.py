@@ -4,6 +4,7 @@
 import asyncio
 import logging
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 from .answer import AnswerGenerator
 from .audit import AuditLog
@@ -16,6 +17,9 @@ from .policy import UNRESTRICTED, Policy, RateLimiter, domain_in, host_of, reque
 from .providers import Hit, ProviderError, SearchProvider
 from .rank import best_chunks, bm25_scores, combine_scores
 from .sanitize import clean_text
+
+if TYPE_CHECKING:
+    from .render import Renderer
 
 log = logging.getLogger(__name__)
 
@@ -43,11 +47,13 @@ class SearchService:
         fetcher: Fetcher,
         answerer: AnswerGenerator | None,
         audit: AuditLog | None = None,
+        renderer: "Renderer | None" = None,
     ):
         self.provider = provider
         self.fetcher = fetcher
         self.answerer = answerer
         self.audit = audit
+        self.renderer = renderer  # JavaScript rendering for /extract and /crawl (BROWSER_URL)
         self.limiter = RateLimiter()
         self.meter: Meter | None = None
 

@@ -37,8 +37,9 @@ cosign verify ghcr.io/siftdog/siftdog:0.7.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-Each image carries its build provenance and an SBOM; the SBOM is also on the GitHub release as
-`siftdog-image.spdx.json` (the `linux/amd64` image).
+The browser image, `ghcr.io/siftdog/siftdog-browser`, is signed the same way. Each image carries
+its build provenance and an SBOM; the SBOMs are also on the GitHub release as
+`siftdog-image.spdx.json` and `siftdog-browser-image.spdx.json` (the `linux/amd64` images).
 
 ## In scope
 
@@ -46,6 +47,9 @@ Each image carries its build provenance and an SBOM; the SBOM is also on the Git
   results), endpoints, `include_answer`, crawl size or rate limits, over REST or MCP.
 - Making the server fetch private, loopback, link-local or other internal addresses (SSRF),
   including through redirects or DNS rebinding.
+- A page given to the browser ([JavaScript rendering](README.md#javascript-rendering)) opening a
+  connection that Siftdog didn't make for it, getting a file past the key's domain rules, or
+  sending a request with another method than `GET`.
 - Calling the API or `/mcp` without a valid key when keys are configured or `KEY_STORE` is set
   (including after every key is revoked, or with the store missing or broken), or the server
   answering on a non-local address without keys (unless `ALLOW_NO_AUTH=true`).
@@ -65,8 +69,10 @@ Each image carries its build provenance and an SBOM; the SBOM is also on the Git
 ## Out of scope
 
 - The documented limits of hidden-content cleaning: text hidden by a stylesheet, or in the colour of
-  another element's background, and content changed by JavaScript. Instruction-like phrases in visible text
-  are flagged, not removed, by design.
+  another element's background, and content a page's scripts change on pages read from their HTML.
+  Instruction-like phrases in visible text are flagged, not removed, by design.
+- Vulnerabilities in Chromium itself: report those to the Chromium project. Tell us if the browser
+  container, or the way Siftdog runs it, makes one worse.
 - The documented limits of the leak checks: secrets that are encrypted, split over requests, spelled
   out or in no listed format.
 - Prompt injection through visible page text in general: agents should treat fetched text as

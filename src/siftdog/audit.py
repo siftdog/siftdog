@@ -1,7 +1,8 @@
 """Audit log: one JSON line per API or MCP operation, recording who asked (the key's policy
-name, never the key), what they asked for, every URL the server fetched on their behalf,
-what came back (each returned page's URL with a SHA-256 of the exact text handed back), and
-whether the request was refused. Secrets found in a request are named by kind and hash, and
+name, never the key), what they asked for, every URL the server fetched on their behalf (and,
+for each page rendered in the browser, a summary of the files it loaded), what came back (each
+returned page's URL with a SHA-256 of the exact text handed back), and whether the request was
+refused. Secrets found in a request are named by kind and hash, and
 replaced in the record (see leaks.py). Also a `keys.loaded` line when the server starts, listing its
 keys (names, sources, IDs and expiry, never keys), and `keys.changed` when KEY_STORE changes.
 
@@ -50,6 +51,8 @@ _fetches: ContextVar[list[dict] | None] = ContextVar("siftdog_audit_fetches", de
 _sanitized: ContextVar[list[dict] | None] = ContextVar("siftdog_audit_sanitized", default=None)
 # Secrets and encoded data found in what the agent asked to send out (see leaks.py).
 _leaks: ContextVar[list[dict] | None] = ContextVar("siftdog_audit_leaks", default=None)
+# Pages given to the browser, each with what it loaded (see render.py).
+_rendered: ContextVar[list[dict] | None] = ContextVar("siftdog_audit_rendered", default=None)
 
 REFUSED = {401, 403, 429, 432}  # 432 is Tavily's status for a used-up plan; a meter's refusal
 
@@ -73,6 +76,14 @@ def note_sanitized(url: str, counts: dict[str, int]) -> None:
     sanitized = _sanitized.get()
     if sanitized is not None:
         sanitized.append({"url": url, **counts})
+
+
+def note_rendered(entry: dict[str, Any]) -> None:
+    """Called by Renderer.render for every page it renders; a no-op outside an audited
+    operation."""
+    rendered = _rendered.get()
+    if rendered is not None:
+        rendered.append(entry)
 
 
 def note_leaks(found: list[dict[str, Any]]) -> None:
@@ -247,9 +258,11 @@ async def audited(
     fetches: list[dict] = []
     sanitized: list[dict] = []
     leaks: list[dict] = []
+    rendered: list[dict] = []
     token = _fetches.set(fetches)
     sanitized_token = _sanitized.set(sanitized)
     leaks_token = _leaks.set(leaks)
+    rendered_token = _rendered.set(rendered)
     start = time.perf_counter()
     try:
         yield record
@@ -266,7 +279,10 @@ async def audited(
         _fetches.reset(token)
         _sanitized.reset(sanitized_token)
         _leaks.reset(leaks_token)
+        _rendered.reset(rendered_token)
         record["fetches"] = fetches
+        if rendered:
+            record["rendered"] = rendered
         if sanitized:
             record["sanitized"] = sanitized
         if leaks:

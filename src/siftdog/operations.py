@@ -14,9 +14,9 @@ from .answer import AnswerError
 from .audit import audited, note_leaks, note_truncated, returned
 from .config import Settings
 from .crawl import FilterError, normalize_start_url, traverse
-from .extract import extract
-from .fetch import BLOCKED, FetchError
-from .leaks import TOO_LONG, scan_all
+from .extract import Document, extract
+from .fetch import BLOCKED, FetchError, Page
+from .leaks import TOO_LONG, redact, scan_all
 from .metering import metered
 from .models import (
     CrawlRequest,
@@ -27,11 +27,13 @@ from .models import (
     FailedResult,
     MapRequest,
     MapResponse,
+    RenderJs,
     SearchRequest,
     SearchResponse,
 )
 from .policy import UNRESTRICTED, Policy, host_of, request_domains
 from .providers import ProviderError
+from .render import RenderError, RenderShare, needs_rendering
 from .search import SearchService
 
 log = logging.getLogger(__name__)
@@ -83,6 +85,56 @@ def admit(service: SearchService, policy: Policy, endpoint: str) -> None:
     if reason := service.limiter.check(policy):
         retry = str(service.limiter.retry_after(policy))
         raise OperationError(429, f"key '{policy.name}': {reason}", {"Retry-After": retry})
+
+
+def admit_rendering(service: SearchService, policy: Policy, render_js: RenderJs) -> None:
+    """render_js=true needs a browser and a key allowed to use it; "auto" just does without."""
+    if render_js is not True:
+        return
+    if service.renderer is None:
+        raise OperationError(
+            400, "render_js: this server doesn't render JavaScript (no BROWSER_URL)"
+        )
+    if not policy.allow_rendering:
+        raise OperationError(403, f"key '{policy.name}' is not allowed to render pages (render_js)")
+
+
+async def read_page(
+    service: SearchService,
+    page: Page,
+    policy: Policy,
+    render_js: RenderJs,
+    *,
+    fmt: str,
+    advanced: bool,
+    share: RenderShare | None = None,
+) -> Document:
+    """The page's text, read from its HTML, or from the browser (see render.py) when render_js
+    is true, or "auto" and the HTML gave little text and the page has scripts. Rendered, the
+    page keeps whichever reading has more text ("auto"; true keeps the rendered one if it has
+    any). A page the browser can't render keeps its HTML's text. `share` is the request's part of
+    the browser's time, the same for all its pages."""
+
+    def read(p: Page) -> Document:
+        return extract(p, fmt=fmt, advanced=advanced, sanitize=service.fetcher.sanitize, note=False)
+
+    doc = await asyncio.to_thread(read, page)
+    renderer = service.renderer if policy.allow_rendering else None
+    if renderer is not None and (
+        render_js is True or (render_js == "auto" and needs_rendering(page, doc.content))
+    ):
+        try:
+            rendered = await asyncio.to_thread(
+                read, await renderer.render(page, policy.allows_url, share)
+            )
+        except RenderError as e:  # in the audit record's `rendered` too
+            log.info("rendering failed for %s: %s", redact(page.url), redact(str(e)))
+        else:
+            keep = len(rendered.content) > len(doc.content)
+            if keep or (render_js is True and rendered.content):
+                doc = rendered
+    doc.note_sanitized()
+    return doc
 
 
 async def leak_refusal(policy: Policy, where: str, *texts: str) -> str | None:
@@ -221,6 +273,8 @@ async def _extract(
     if not urls or len(urls) > MAX_URLS:
         raise OperationError(400, f"provide between 1 and {MAX_URLS} urls")
     admit(service, policy, "extract")
+    admit_rendering(service, policy, req.render_js)
+    share = service.renderer.share() if service.renderer is not None else None
 
     async def one(url: str) -> ExtractResult | FailedResult:
         if reason := await leak_refusal(policy, "url", url):
@@ -233,12 +287,14 @@ async def _extract(
             page = await service.fetcher.fetch(url, allow=policy.allows_url)
         except FetchError as e:
             return FailedResult(url=url, error=str(e))
-        doc = await asyncio.to_thread(
-            extract,
+        doc = await read_page(
+            service,
             page,
+            policy,
+            req.render_js,
             fmt=req.format,
             advanced=req.extract_depth == "advanced",
-            sanitize=service.fetcher.sanitize,
+            share=share,
         )
         if not doc.content:
             return FailedResult(url=url, error="no extractable content")
@@ -298,15 +354,19 @@ async def _crawl(
 ) -> CrawlResponse:
     start = time.perf_counter()
     await scope_traversal(service, settings, req, policy, "crawl")
+    admit_rendering(service, policy, req.render_js)
+    share = service.renderer.share() if service.renderer is not None else None
+
+    async def read(page: Page) -> Document:
+        advanced = req.extract_depth == "advanced"
+        return await read_page(
+            service, page, policy, req.render_js, fmt=req.format, advanced=advanced, share=share
+        )
+
     async with metered(service.meter, policy, "crawl", req, req.limit) as count:
         try:
             base_url, _, docs = await traverse(
-                req,
-                service.fetcher,
-                fetch_leaves=True,
-                fmt=req.format,
-                advanced=req.extract_depth == "advanced",
-                allow=policy.allows_url,
+                req, service.fetcher, fetch_leaves=True, allow=policy.allows_url, read=read
             )
         except FilterError as e:
             raise OperationError(400, str(e)) from e

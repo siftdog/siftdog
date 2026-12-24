@@ -14,6 +14,7 @@ blocked_domains = ["internal.example.com"]
 allowed_domains = ["docs.python.org", "github.com"]
 endpoints = ["search", "extract"]          # any of: search, extract, crawl, map
 allow_answers = false                      # refuse include_answer (LLM cost)
+allow_rendering = false                    # read pages from their HTML only, never in a browser
 requests_per_minute = 30
 daily_requests = 2000                      # resets at 00:00 UTC
 max_crawl_pages = 20                       # cap on /crawl and /map limit

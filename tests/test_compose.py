@@ -2,6 +2,7 @@
 repository's docker-compose.yml, which runs the same services from a checkout."""
 
 import copy
+import re
 import tomllib
 from pathlib import Path
 
@@ -69,12 +70,52 @@ def test_both_files_run_the_same_services():
     del api["build"], api["environment"]["POLICY_FILE"]
     api["volumes"].remove("./docker/policy.toml:/etc/siftdog/policy.toml:ro")
     del checkout["services"]["searxng"]["volumes"]
+    del checkout["services"]["browser"]["build"]
     assert single == checkout
 
 
-def test_single_file_names_the_image_the_release_pins():
-    """release.yml rewrites this exact line to the released version."""
+def test_single_file_names_the_images_the_release_pins():
+    """release.yml rewrites these exact lines to the released version."""
     assert "    image: ghcr.io/siftdog/siftdog:latest\n" in SINGLE.read_text()
+    assert "    image: ghcr.io/siftdog/siftdog-browser:latest\n" in SINGLE.read_text()
+
+
+@pytest.mark.parametrize("path", [SINGLE, CHECKOUT])
+def test_the_browser_reaches_nothing_but_the_api(path):
+    """It runs pages' JavaScript. Its one network has no route out and none to the Docker host,
+    and the API is the only other service on it; the API fetches every file a page asks for."""
+    compose = load(path)
+    services = compose["services"]
+    on_it = [name for name, service in services.items() if "browser" in service.get("networks", [])]
+    assert on_it == ["api", "browser"]
+    assert services["browser"]["networks"] == ["browser"]
+    assert compose["networks"]["browser"] == {
+        "internal": True,
+        "driver_opts": {
+            "com.docker.network.bridge.gateway_mode_ipv4": "isolated",
+            "com.docker.network.bridge.gateway_mode_ipv6": "isolated",
+        },
+    }
+    assert services["api"]["environment"]["BROWSER_URL"] == "http://browser:9222"
+    for setting in ("read_only", "cap_drop", "security_opt"):
+        assert services["browser"][setting] == services["api"][setting]
+
+
+@pytest.mark.parametrize("path", [SINGLE, CHECKOUT])
+def test_a_page_cant_use_up_the_hosts_memory(path):
+    browser = load(path)["services"]["browser"]
+    assert browser["mem_limit"] == browser["memswap_limit"] == "1g"
+    assert browser["pids_limit"] == 512
+    assert browser["tmpfs"] == ["/tmp:size=256m"]
+
+
+def test_both_images_use_the_same_playwright():
+    """The API's Playwright drives the browser image's Chromium over the DevTools protocol."""
+    versions = [
+        re.search(r"^ARG PLAYWRIGHT_VERSION=(\S+)$", (ROOT / path).read_text(), re.M).group(1)
+        for path in ("Dockerfile", "docker/browser/Dockerfile")
+    ]
+    assert versions[0] == versions[1]
 
 
 @pytest.mark.parametrize("path", [SINGLE, CHECKOUT])

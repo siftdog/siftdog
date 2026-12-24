@@ -30,6 +30,9 @@ services:
       # Signs the audit log, so changes to it show; made at first start. Check the log with:
       #   docker compose logs --no-log-prefix api | docker compose exec -T api siftdog audit verify
       AUDIT_SIGNING_KEY: /data/audit-signing-key.pem
+      # Chromium in the browser service below, for pages whose HTML has little text: their
+      # JavaScript runs there, and every file it asks for is fetched by this service.
+      BROWSER_URL: http://browser:9222
       # The rules for every key: edit them here, then apply them with `docker compose up -d`.
       # policy.example.toml in the repository describes every setting.
       POLICY: |
@@ -49,6 +52,7 @@ services:
         # allowed_domains = ["docs.python.org", "github.com"]
         # endpoints = ["search", "extract"]       # any of: search, extract, crawl, map
         # allow_answers = false                   # refuse include_answer
+        # allow_rendering = false                 # never run a page's JavaScript in the browser
     volumes:
       - siftdog-data:/data # holds KEY_STORE and AUDIT_SIGNING_KEY
     # The server needs no privileges and writes only to /data.
@@ -66,8 +70,31 @@ services:
       timeout: 3s
       retries: 3
       start_period: 30s
+    networks: [default, browser]
     depends_on:
       - searxng
+      - browser
+
+  browser:
+    # Chromium, for pages that build their text with JavaScript (README: JavaScript rendering).
+    # It reaches nothing but the API, which fetches every file a page asks for with the same
+    # checks as any page: the browser can't reach the internet, your network or this host. To
+    # read pages from their HTML only, remove this service and the api's BROWSER_URL.
+    image: ghcr.io/siftdog/siftdog-browser:latest
+    # Its logs stay out of `docker compose up`; read them with `docker compose logs browser`.
+    attach: false
+    init: true # reaps Chromium's child processes
+    restart: unless-stopped # back up if a page crashes it; the API reconnects
+    networks: [browser]
+    read_only: true
+    # A page's scripts can fill memory: past these limits this container is the one stopped, and it
+    # restarts. /tmp counts towards the memory.
+    tmpfs: ["/tmp:size=256m"]
+    mem_limit: 1g
+    memswap_limit: 1g # the same as mem_limit: no swap
+    pids_limit: 512
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
 
   searxng:
     image: searxng/searxng:latest
@@ -89,6 +116,16 @@ services:
 
 volumes:
   siftdog-data:
+
+networks:
+  default: {}
+  # The browser's: no route out, and none to the services on the Docker host either, which
+  # `internal` alone leaves within reach. Needs Docker Engine 28 or later.
+  browser:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
 
 configs:
   searxng-settings:

@@ -81,6 +81,21 @@ jobs:
     # mustn't publish an image (or move `latest`) that no other channel released.
     needs: [checks, build]
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          # The server: ghcr.io/<owner>/siftdog.
+          - suffix: ""
+            context: .
+            title: Siftdog
+            description: "Governed web access for AI agents, self-hosted: search, page reading and crawling under per-agent rules, leak checks and a signed audit log. Can be a sandboxed agent's only door to the web. Tavily-compatible API and MCP over SearXNG, Brave, Exa, Parallel or Tavily."
+          # The Compose files' browser service (docker/browser): ghcr.io/<owner>/siftdog-browser.
+          - suffix: -browser
+            context: docker/browser
+            title: Siftdog browser
+            description: "Chromium for Siftdog's JavaScript rendering, with no way to the web of its own: Siftdog fetches every file a page asks for, with its usual checks."
+    env:
+      SUFFIX: ${{ matrix.suffix }}
     permissions:
       contents: read
       packages: write
@@ -97,7 +112,7 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ghcr.io/${{ github.repository }}
+          images: ghcr.io/${{ github.repository }}${{ matrix.suffix }}
           # The default (latest=auto) tags every stable semver tag `latest`; the last step does.
           flavor: |
             latest=false
@@ -105,13 +120,13 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
           labels: |
-            org.opencontainers.image.title=Siftdog
-            org.opencontainers.image.description=Governed web access for AI agents, self-hosted: search, page reading and crawling under per-agent rules, leak checks and a signed audit log. Can be a sandboxed agent's only door to the web. Tavily-compatible API and MCP over SearXNG, Brave, Exa, Parallel or Tavily.
+            org.opencontainers.image.title=${{ matrix.title }}
+            org.opencontainers.image.description=${{ matrix.description }}
             org.opencontainers.image.licenses=MIT
       - id: push
         uses: docker/build-push-action@v7
         with:
-          context: .
+          context: ${{ matrix.context }}
           platforms: linux/amd64,linux/arm64
           push: true
           # What is in the image and how it was built, attached to it in the registry.
@@ -119,8 +134,8 @@ jobs:
           provenance: mode=max
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=image${{ matrix.suffix }}
+          cache-to: type=gha,mode=max,scope=image${{ matrix.suffix }}
       # Before `latest` moves, so it never points at an unsigned image. SECURITY.md says how to
       # verify the signature.
       - uses: sigstore/cosign-installer@v4.1.4 # it has no moving v4 tag
@@ -128,20 +143,20 @@ jobs:
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
         run: |
-          image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')$SUFFIX"
           cosign sign --yes --recursive "$image@$DIGEST"
       - name: Save the SBOM for the GitHub release
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
         run: |
-          image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')$SUFFIX"
           docker buildx imagetools inspect "$image@$DIGEST" \
-            --format '{{ json (index .SBOM "linux/amd64").SPDX }}' > siftdog-image.spdx.json
-          jq -e '.packages | length > 0' siftdog-image.spdx.json
+            --format '{{ json (index .SBOM "linux/amd64").SPDX }}' > "siftdog$SUFFIX-image.spdx.json"
+          jq -e '.packages | length > 0' "siftdog$SUFFIX-image.spdx.json"
       - uses: actions/upload-artifact@v7
         with:
-          name: sbom
-          path: siftdog-image.spdx.json
+          name: sbom${{ matrix.suffix }}
+          path: siftdog${{ matrix.suffix }}-image.spdx.json
       # `latest` follows the highest stable version, so a patch to an older line (v0.4.2 after
       # v0.5.0) doesn't roll it back; pre-releases (v0.6.0-rc1) never match. Checked after the
       # build, seconds before retagging: a newer release tagged meanwhile is seen, and one tagged
@@ -156,7 +171,7 @@ jobs:
             echo "Leaving latest alone: $GITHUB_REF_NAME is not the highest stable version."
             exit 0
           fi
-          image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')$SUFFIX"
           docker buildx imagetools create --tag "$image:latest" "$image:${GITHUB_REF_NAME#v}"
 
   github-release:
@@ -172,18 +187,23 @@ jobs:
           path: dist/
       - uses: actions/download-artifact@v8
         with:
-          name: sbom
+          pattern: sbom*
+          merge-multiple: true
       # The README's quick start downloads releases/latest/download/compose.yml: docker/compose.yml
-      # with the image pinned to this version, so a download always runs the release it came from.
+      # with the images pinned to this version, so a download always runs the release it came from.
       - name: Make compose.yml for this version
         run: |
           image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
-          pinned="    image: $image:${GITHUB_REF_NAME#v}"
-          sed "s|^    image: $image:latest\$|$pinned|" docker/compose.yml > compose.yml
-          if ! grep -qxF "$pinned" compose.yml; then
-            echo "::error::docker/compose.yml has no '    image: $image:latest' line to pin"
-            exit 1
-          fi
+          version="${GITHUB_REF_NAME#v}"
+          cp docker/compose.yml compose.yml
+          for name in "$image" "$image-browser"; do
+            pinned="    image: $name:$version"
+            sed -i "s|^    image: $name:latest\$|$pinned|" compose.yml
+            if ! grep -qxF "$pinned" compose.yml; then
+              echo "::error::docker/compose.yml has no '    image: $name:latest' line to pin"
+              exit 1
+            fi
+          done
           docker compose -f compose.yml config --quiet
       # "Latest" (and with it releases/latest/download/compose.yml) follows the highest stable
       # version, like the Docker `latest` tag: a patch to an older line mustn't take it over.
@@ -196,5 +216,6 @@ jobs:
           latest=false
           if [ "$GITHUB_REF_NAME" = "$highest" ]; then latest=true; fi
           echo "Highest stable tag: ${highest:-none}; marking this release latest: $latest"
-          gh release create "$GITHUB_REF_NAME" dist/* compose.yml siftdog-image.spdx.json --repo "$GITHUB_REPOSITORY" \
+          gh release create "$GITHUB_REF_NAME" dist/* compose.yml siftdog-image.spdx.json \
+            siftdog-browser-image.spdx.json --repo "$GITHUB_REPOSITORY" \
             --verify-tag --generate-notes --latest="$latest"

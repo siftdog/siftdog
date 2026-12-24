@@ -9,6 +9,9 @@ Topic = Literal["general", "news"]
 TimeRange = Literal["day", "week", "month", "year", "d", "w", "m", "y"]
 Depth = Literal["basic", "advanced"]
 Format = Literal["markdown", "text"]
+# Siftdog's own field, not Tavily's: run the page's JavaScript in a browser, if the server has
+# one (BROWSER_URL). "auto" does it for pages whose HTML has little text and has scripts.
+RenderJs = bool | Literal["auto"]
 
 
 class ApiRequest(BaseModel):
@@ -60,6 +63,7 @@ class ExtractRequest(ApiRequest):
     extract_depth: Depth = "basic"
     include_images: bool = False
     format: Format = "markdown"
+    render_js: RenderJs = "auto"
 
 
 class ExtractResult(BaseModel):
@@ -99,6 +103,7 @@ class CrawlRequest(MapRequest):
     extract_depth: Depth = "basic"
     include_images: bool = False
     format: Format = "markdown"
+    render_js: RenderJs = "auto"
 
 
 class MapResponse(BaseModel):
