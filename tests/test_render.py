@@ -27,7 +27,16 @@ from siftdog import __main__ as cli
 from siftdog import render as render_module
 from siftdog.audit import AuditLog, audited, note_rendered
 from siftdog.config import Settings
-from siftdog.fetch import BLOCKED, ByteBudget, Fetcher, FetchError, Page, _is_public
+from siftdog.fetch import (
+    BLOCKED,
+    ByteBudget,
+    Fetcher,
+    FetchError,
+    Page,
+    SetCookie,
+    _is_public,
+    cookies_for,
+)
 from siftdog.mcp_server import build_mcp
 from siftdog.models import CrawlRequest, ExtractRequest
 from siftdog.operations import OperationError, run_crawl, run_extract
@@ -399,6 +408,60 @@ async def test_a_page_has_the_cookies_its_own_host_set():
     assert page.set_cookies == ["b1=1; Path=/", "b5=1; Path=/"]
 
 
+def test_a_cookie_goes_only_to_the_hosts_it_was_set_for():
+    def given(header, url="https://app.example.com/auth/login", to="https://app.example.com/"):
+        return cookies_for(to, [SetCookie(url, header)])
+
+    www = "https://www.example.com/"
+    assert given("a=1; Path=/") == ["a=1; Path=/"]
+    assert given("a=1") == ["a=1; Path=/auth"]  # the folder of the URL that set it
+    assert given("a=1; Path=/", to=www) == []
+    shared = "a=1; Path=/; Domain=.example.com"
+    assert given(shared, to=www) == [shared]
+    assert given(shared, to="https://notexample.com/") == []
+    assert given(shared, url="https://evil.example.net/", to=www) == []  # not its to set
+
+
+async def test_a_page_reached_through_another_site_keeps_its_first_cookies():
+    """As when a login page sends the visitor back."""
+
+    def handler(request):
+        if request.url.path == "/start":
+            headers = {"location": "https://login.example.net/", "set-cookie": "a=1; Path=/"}
+            return httpx.Response(302, headers=headers)
+        if request.url.host == "login.example.net":
+            headers = {"location": "https://a.example.com/", "set-cookie": "b=1; Path=/"}
+            return httpx.Response(302, headers=headers)
+        return httpx.Response(200, html="<p>Hi</p>")
+
+    page = await resource_fetcher(handler).fetch("https://a.example.com/start")
+    assert page.set_cookies == ["a=1; Path=/"]
+
+
+async def test_cookies_and_headers_can_hold_any_text():
+    seen = []
+
+    def handler(request):
+        seen.append(dict(request.headers.raw).get(b"Cookie") or request.headers.get("cookie"))
+        if request.url.path == "/":
+            headers = [("location", "/next"), ("set-cookie", "town=Köln; Path=/".encode())]
+            return httpx.Response(302, headers=headers)
+        return httpx.Response(200, html="<p>Hi</p>")
+
+    fetcher = resource_fetcher(handler)
+    await fetcher.fetch("https://a.example.com/")
+    await fetcher.fetch_resource("https://a.example.com/", headers={"cookie": "city=Zürich"})
+    sent = [c.encode() if isinstance(c, str) else c for c in seen]
+    assert [c or None for c in sent] == [
+        None,
+        "town=Köln".encode(),
+        "city=Zürich".encode(),
+        "city=Zürich; town=Köln".encode(),
+    ]
+    with pytest.raises(FetchError):  # what can't be sent at all is an error of that file only
+        await fetcher.fetch_resource("https://a.example.com/", headers={"x-a": "\ud800"})
+
+
 async def test_every_host_on_the_way_to_a_file_is_reported_before_it_is_asked():
     visited, asked = [], []
 
@@ -524,6 +587,52 @@ async def test_a_request_has_a_limited_time_for_rendering():
     assert {str(r) for r in refused} == {"over RENDER_BUDGET (0.25s of rendering for the request)"}
     assert len(record["rendered"]) == 8  # pages that got no turn are listed too
     await renderer.render(blank("other"))  # and the slots are free again
+
+
+class BrokenRenderer(Renderer):
+    """Fails on APP in a way nothing foresaw."""
+
+    async def _render(self, load, timeout):
+        raise ValueError("unforeseen")
+
+
+async def test_an_unforeseen_failure_costs_only_the_page_it_happened_on(tmp_path):
+    log = tmp_path / "audit.jsonl"
+    svc = make_service(BrokenRenderer(Settings(_env_file=None), None, None), AuditLog(str(log)))
+    resp = await run_extract(svc, ExtractRequest(urls=["https://docs.example.com/", APP]))
+    assert len(resp.results) == 2 and resp.results[1].raw_content == "Loading..."
+    (entry,) = records(log)[0]["rendered"]
+    assert entry["outcome"] == "error" and entry["error"] == "rendering failed (ValueError)"
+
+
+async def test_a_browser_that_goes_away_while_connecting_is_a_render_error():
+    playwright_api = pytest.importorskip("playwright.async_api")
+
+    class Gone:
+        closed = False
+
+        async def new_browser_cdp_session(self):
+            raise playwright_api.Error("Target page, context or browser has been closed")
+
+        async def close(self):
+            self.closed = True
+
+    class Chromium:
+        browser = Gone()
+
+        async def connect_over_cdp(self, url, timeout):
+            return self.browser
+
+    class FakePlaywright:
+        chromium = Chromium()
+
+    settings = Settings(_env_file=None, browser_url="http://127.0.0.1:9222")
+    renderer = Renderer(settings, None, FakePlaywright())
+    with pytest.raises(RenderError, match="can't reach the browser"):  # so startup tries again
+        await renderer.check()
+    assert Chromium.browser.closed
+    with pytest.raises(RenderError, match="can't reach the browser"):
+        await renderer.render(blank("page"))
 
 
 async def test_resources_arent_in_the_records_fetches():
@@ -948,6 +1057,55 @@ async def test_a_pages_own_cookies_reach_its_scripts_requests_and_no_other_page(
         assert ARTICLE["title"] in page.html
         assert asked[:2] == [("/", None), ("/start", "visit=1")]
         assert ("/api/article.json", "visit=1; session=1") in asked
+
+
+@needs_browser
+@pytest.mark.parametrize("start", ["location = '/login'", "fetch('/login').then(load)"])
+async def test_cookies_set_by_a_redirect_reach_the_requests_after_it(start):
+    """A login that answers with a cookie and a redirect, for a move and for a file."""
+    load = """const load = () => fetch('/api').then(r => r.text()).then(t => {
+      document.getElementById('root').textContent = t;
+    });"""
+
+    def handler(request):
+        path, cookie = request.url.path, request.headers.get("cookie") or ""
+        if path == "/login":
+            headers = {"location": "/home", "set-cookie": "session=1; Path=/; HttpOnly"}
+            return httpx.Response(302, headers=headers)
+        if path == "/api":
+            return httpx.Response(200, text="Members' text" if "session=1" in cookie else "Log in")
+        script = load + ("load()" if path == "/home" else start)
+        return httpx.Response(200, html=f"<div id=root></div><script>{script}</script>")
+
+    page, _ = await render_with(handler)
+    assert "Members' text</div>" in page.html
+
+
+@needs_browser
+async def test_another_sites_cookie_isnt_saved_under_the_page_it_was_asked_from():
+    script = """document.cookie = 'id=mine';
+    fetch('/lib').then(() => fetch('/api'));"""
+    asked = {}
+
+    def handler(request):
+        asked[request.url.path] = request.headers.get("cookie")
+        if request.url.path == "/lib":
+            return httpx.Response(302, headers={"location": "https://cdn.example.test/lib.js"})
+        if request.url.host == "cdn.example.test":
+            return httpx.Response(200, text="", headers={"set-cookie": "id=theirs; Path=/"})
+        return httpx.Response(200, html=f"<script>{script}</script>")
+
+    await render_with(handler)
+    assert asked["/lib.js"] is None
+    assert asked["/api"] == "id=mine"
+
+
+@needs_browser
+async def test_a_cookie_with_any_text_doesnt_stop_a_page():
+    script = "document.cookie = 'city=Zürich';" + WRITE_ARTICLE
+    async with rendering(app(script=script)) as (fetcher, renderer):
+        page, _ = await render(renderer, fetcher)
+    assert ARTICLE["title"] in page.html
 
 
 @needs_browser

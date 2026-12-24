@@ -41,7 +41,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from .audit import note_rendered
 from .config import Settings
-from .fetch import BLOCKED, ByteBudget, Fetcher, FetchError, Page, Resource
+from .fetch import BLOCKED, ByteBudget, Fetcher, FetchError, Page, Resource, cookies_for
 from .leaks import redact
 from .policy import host_of
 
@@ -288,6 +288,10 @@ class Renderer:
         except RenderError as e:
             error = str(e)
             raise
+        except Exception as e:  # one page mustn't fail the request's others
+            log.error("rendering failed unexpectedly: %s", redact(repr(e)))
+            error = f"rendering failed ({type(e).__name__})"
+            raise RenderError(error) from None
         finally:
             note_rendered(load.entry(final_url, error))
         return Page(url=final_url, html=html, content_type="text/html")
@@ -318,9 +322,12 @@ class Renderer:
             raise RenderError(f"can't reach the browser {self.where}: {_first_line(e)}") from None
         try:
             await check_lockdown(browser)
-        except BaseException:
+        except BaseException as e:
             with suppress(Error):
                 await browser.close()
+            if isinstance(e, Error):  # it went away since
+                message = f"can't reach the browser {self.where}: {_first_line(e)}"
+                raise RenderError(message) from None
             raise
         return browser
 
@@ -461,9 +468,10 @@ class Renderer:
                 # URL's page. A redirect it follows isn't intercepted, so it is sent there by a
                 # script, and given what was fetched when it asks.
                 load.landing = resource
-                await route.fulfill(
-                    status=200, content_type="text/html; charset=utf-8", body=_go_to(resource.url)
-                )
+                headers = {"content-type": "text/html; charset=utf-8"}
+                if cookies := cookies_for(request.url, resource.set_cookies):
+                    headers["set-cookie"] = "\n".join(cookies)
+                await route.fulfill(status=200, headers=headers, body=_go_to(resource.url))
             elif navigation:
                 await _show(route, resource, load)
             else:
@@ -579,9 +587,11 @@ async def _show(route: "Route", document: Resource, load: _Load) -> None:
 
 
 async def _fulfill(route: "Route", resource: Resource) -> None:
-    await route.fulfill(
-        status=resource.status, headers=_joined(resource.headers), body=resource.body
-    )
+    # The browser takes these for the answer of the URL it asked for: only its cookies, not
+    # those of another host a redirect led to.
+    cookies = cookies_for(route.request.url, resource.set_cookies)
+    headers = [*resource.headers, *(("set-cookie", cookie) for cookie in cookies)]
+    await route.fulfill(status=resource.status, headers=_joined(headers), body=resource.body)
 
 
 def _go_to(url: str) -> str:

@@ -61,7 +61,7 @@ class Page:
     html: str
     content_type: str  # lower case, without parameters
     public: bool = True  # False when it came from a private address (ALLOW_PRIVATE_NETWORKS)
-    # The Set-Cookie headers its host sent on the way to it, for the browser that renders it.
+    # The Set-Cookie headers for its host, its redirects' included, for the browser that renders it.
     set_cookies: list[str] = field(default_factory=list)
 
 
@@ -76,10 +76,45 @@ class Resource:
 
     url: str  # final URL after redirects
     status: int
-    headers: list[tuple[str, str]]  # lower-case names; without _BODY_HEADERS
+    headers: list[tuple[str, str]]  # lower-case names; without _BODY_HEADERS or Set-Cookie
     body: bytes
     public: bool = True  # as in Page
     redirected: bool = False
+    set_cookies: list["SetCookie"] = field(default_factory=list)  # its redirects' included
+
+
+@dataclass
+class SetCookie:
+    """A Set-Cookie header, and the URL that sent it."""
+
+    url: str
+    header: str
+
+    def for_host(self, host: str) -> str | None:
+        """The header as `host` could have sent it, or None when the cookie isn't sent there:
+        only a Domain attribute shares a cookie with other hosts, and only one that covers the
+        host that set it."""
+        parts = urlsplit(self.url)
+        attributes = {}
+        for attribute in self.header.split(";")[1:]:
+            name, _, value = attribute.partition("=")
+            attributes[name.strip().lower()] = value.strip()
+        if parts.hostname != host:
+            domain = attributes.get("domain", "").removeprefix(".").lower()
+            if not domain or not all(
+                h == domain or h.endswith(f".{domain}") for h in (parts.hostname, host)
+            ):
+                return None
+        if attributes.get("path", "").startswith("/"):
+            return self.header
+        # Without a Path, a cookie is for the folder of the URL that set it.
+        return f"{self.header}; Path={parts.path.rpartition('/')[0] or '/'}"
+
+
+def cookies_for(url: str, set_cookies: list[SetCookie]) -> list[str]:
+    """The Set-Cookie headers to give a browser with the answer for `url`."""
+    host = urlsplit(url).hostname or ""
+    return [header for c in set_cookies if (header := c.for_host(host)) is not None]
 
 
 # Request headers that log in to the site they were meant for, dropped when it redirects elsewhere.
@@ -317,6 +352,7 @@ class Fetcher:
         if budget is not None:
             budget.check()
         hops = 0
+        set_cookies: list[SetCookie] = []
 
         def on_hop(hop: str) -> None:
             nonlocal hops
@@ -334,16 +370,18 @@ class Fetcher:
                     headers=headers,
                     public_only=public_only,
                     visit=on_hop,
+                    set_cookies=set_cookies,
                 )
                 resource.redirected = hops > 1
+                resource.set_cookies = set_cookies
                 return resource
         except TimeoutError:
             raise FetchError(f"timed out after {timeout:g}s") from None
 
     async def _fetch(self, url: str, allow: Callable[[str], bool] | None = None) -> Page:
-        set_cookies: list[str] = []
+        set_cookies: list[SetCookie] = []
         page = await self._follow(url, allow, self._read_page, set_cookies=set_cookies)
-        page.set_cookies = set_cookies
+        page.set_cookies = cookies_for(page.url, set_cookies)
         return page
 
     async def _follow(
@@ -354,11 +392,11 @@ class Fetcher:
         headers: dict[str, str] | None = None,
         public_only: bool = False,
         visit: Callable[[str], None] | None = None,
-        set_cookies: list[str] | None = None,
+        set_cookies: list[SetCookie] | None = None,
     ) -> T:
         """GET `url`, following redirects by hand so each hop is checked, and `read` the final
-        response while it is open. `set_cookies` is filled with the Set-Cookie headers of the
-        final URL's host, those of its redirects included."""
+        response while it is open. `set_cookies` is filled with the Set-Cookie headers of every
+        hop."""
         client = self._public_client if public_only else self._client
         headers = headers or {}
         cookies = httpx.Cookies()  # for this fetch only: some sites set one and redirect
@@ -371,12 +409,17 @@ class Fetcher:
                     "GET",
                     url,
                     timeout=self._settings.fetch_timeout,
-                    headers={
-                        **headers,
-                        "User-Agent": self._settings.user_agent,
-                        "Accept-Encoding": ACCEPT_ENCODING,
-                    },
+                    headers=httpx.Headers(
+                        {
+                            **headers,
+                            "User-Agent": self._settings.user_agent,
+                            "Accept-Encoding": ACCEPT_ENCODING,
+                        },
+                        encoding="utf-8",
+                    ),
                 )
+                # Cookies can hold any text, and httpx would refuse to add one that isn't ASCII.
+                request.headers.encoding = "utf-8"
                 browser_cookies = request.headers.pop("cookie", "")
                 cookies.set_cookie_header(request)
                 if browser_cookies:
@@ -386,7 +429,8 @@ class Fetcher:
                 async with aclosing(resp):
                     cookies.extract_cookies(resp)
                     if set_cookies is not None:
-                        set_cookies += resp.headers.get_list("set-cookie")
+                        sent = resp.headers.get_list("set-cookie")
+                        set_cookies += [SetCookie(str(resp.url), header) for header in sent]
                     if resp.is_redirect:
                         location = resp.headers.get("location")
                         if not location:
@@ -395,8 +439,6 @@ class Fetcher:
                             target = urljoin(url, location)
                             if _origin(target) != _origin(url):  # as browsers do
                                 headers = _without_credentials(headers)
-                            if set_cookies and urlsplit(target).hostname != resp.url.host:
-                                set_cookies.clear()  # another host's: not for the page's
                             url = target
                         except ValueError as e:  # e.g. an unclosed IPv6 bracket: http://[x
                             raise FetchError(f"invalid redirect location: {e}") from e
@@ -405,7 +447,7 @@ class Fetcher:
                         note_leaks([k.describe("redirect", "recorded") for k in found if k.secret])
                         continue
                     return await read(resp)
-            except (httpx.HTTPError, httpx.InvalidURL) as e:
+            except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as e:
                 raise FetchError(f"{type(e).__name__}: {e}") from e
         raise FetchError("too many redirects")
 
@@ -450,7 +492,7 @@ class Fetcher:
         headers = [
             (name.lower(), value)
             for name, value in resp.headers.multi_items()
-            if name.lower() not in _BODY_HEADERS
+            if name.lower() not in _BODY_HEADERS and name.lower() != "set-cookie"
         ]
         return Resource(
             url=str(resp.url),
