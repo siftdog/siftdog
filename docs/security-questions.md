@@ -3,6 +3,8 @@
 Short answers to what security questionnaires usually ask, for **Siftdog run on your own
 servers**. There's no vendor in the data path, so many questions about the vendor's hosting don't
 apply. Copy what you need. Anything missing: [hello@siftdog.com](mailto:hello@siftdog.com).
+Reviewing Siftdog Cloud, our hosted version, instead? See its
+[section on the security page](https://siftdog.com/security/#cloud).
 
 ## Data
 
