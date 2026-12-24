@@ -417,9 +417,12 @@ class Renderer:
             ):
                 load.served = True
                 content_type = load.page.content_type or "text/html"
+                headers = {"content-type": f"{content_type}; charset=utf-8"}  # Fetcher decoded it
+                if load.page.set_cookies:  # its scripts' requests may need them
+                    headers["set-cookie"] = "\n".join(load.page.set_cookies)
                 await route.fulfill(
                     status=200,
-                    content_type=f"{content_type}; charset=utf-8",  # Fetcher decoded it
+                    headers=headers,
                     body=load.page.html.encode("utf-8", errors="replace"),
                 )
                 return

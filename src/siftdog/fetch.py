@@ -19,7 +19,8 @@ import ipaddress
 import socket
 import zlib
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from contextlib import aclosing
+from dataclasses import dataclass, field
 from functools import partial
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import TypeVar
@@ -60,6 +61,8 @@ class Page:
     html: str
     content_type: str  # lower case, without parameters
     public: bool = True  # False when it came from a private address (ALLOW_PRIVATE_NETWORKS)
+    # The Set-Cookie headers its host sent on the way to it, for the browser that renders it.
+    set_cookies: list[str] = field(default_factory=list)
 
 
 # Response headers a Resource leaves out: the body is given whole and already decompressed.
@@ -91,6 +94,15 @@ def _origin(url: str) -> tuple[str, str | None, int | None]:
 
 def _without_credentials(headers: dict[str, str]) -> dict[str, str]:
     return {name: value for name, value in headers.items() if name.lower() not in _CREDENTIALS}
+
+
+def _join_cookies(browser: str, ours: str) -> str:
+    """A Cookie header with the browser's cookies and those set since, during the same fetch,
+    which replace the browser's of the same name."""
+    new = ours.split("; ") if ours else []
+    names = {cookie.partition("=")[0] for cookie in new}
+    kept = [c for c in browser.split("; ") if c.partition("=")[0] not in names]
+    return "; ".join(kept + new)
 
 
 @dataclass
@@ -249,8 +261,11 @@ class Fetcher:
     ):
         """`public_client` runs over `public_only_transport()`, for `fetch_resource`'s
         `public_only`; it is needed only when `client` doesn't (ALLOW_PRIVATE_NETWORKS)."""
-        if public_client is not None:  # all keys share it: it must never keep a cookie
-            public_client.cookies = CookieJar(policy=DefaultCookiePolicy(allowed_domains=()))
+        # All keys share these clients, so they must never keep a cookie: a site could link the
+        # requests of different keys, and one key could be shown pages from another's session.
+        # Cookies last for one fetch (see `_follow`).
+        for shared in filter(None, (client, public_client)):
+            shared.cookies = CookieJar(policy=DefaultCookiePolicy(allowed_domains=()))
         self._client = client
         self._public_client = public_client or client
         self._settings = settings
@@ -326,7 +341,10 @@ class Fetcher:
             raise FetchError(f"timed out after {timeout:g}s") from None
 
     async def _fetch(self, url: str, allow: Callable[[str], bool] | None = None) -> Page:
-        return await self._follow(url, allow, self._read_page)
+        set_cookies: list[str] = []
+        page = await self._follow(url, allow, self._read_page, set_cookies=set_cookies)
+        page.set_cookies = set_cookies
+        return page
 
     async def _follow(
         self,
@@ -336,27 +354,39 @@ class Fetcher:
         headers: dict[str, str] | None = None,
         public_only: bool = False,
         visit: Callable[[str], None] | None = None,
+        set_cookies: list[str] | None = None,
     ) -> T:
         """GET `url`, following redirects by hand so each hop is checked, and `read` the final
-        response while it is open."""
+        response while it is open. `set_cookies` is filled with the Set-Cookie headers of the
+        final URL's host, those of its redirects included."""
         client = self._public_client if public_only else self._client
         headers = headers or {}
+        cookies = httpx.Cookies()  # for this fetch only: some sites set one and redirect
         for _ in range(MAX_REDIRECTS + 1):
             await self._check_url(url, allow, public_only)
             if visit is not None:
                 visit(url)
             try:
-                async with client.stream(
+                request = client.build_request(
                     "GET",
                     url,
-                    follow_redirects=False,
                     timeout=self._settings.fetch_timeout,
                     headers={
                         **headers,
                         "User-Agent": self._settings.user_agent,
                         "Accept-Encoding": ACCEPT_ENCODING,
                     },
-                ) as resp:
+                )
+                browser_cookies = request.headers.pop("cookie", "")
+                cookies.set_cookie_header(request)
+                if browser_cookies:
+                    ours = request.headers.get("cookie", "")
+                    request.headers["cookie"] = _join_cookies(browser_cookies, ours)
+                resp = await client.send(request, stream=True, follow_redirects=False)
+                async with aclosing(resp):
+                    cookies.extract_cookies(resp)
+                    if set_cookies is not None:
+                        set_cookies += resp.headers.get_list("set-cookie")
                     if resp.is_redirect:
                         location = resp.headers.get("location")
                         if not location:
@@ -365,6 +395,8 @@ class Fetcher:
                             target = urljoin(url, location)
                             if _origin(target) != _origin(url):  # as browsers do
                                 headers = _without_credentials(headers)
+                            if set_cookies and urlsplit(target).hostname != resp.url.host:
+                                set_cookies.clear()  # another host's: not for the page's
                             url = target
                         except ValueError as e:  # e.g. an unclosed IPv6 bracket: http://[x
                             raise FetchError(f"invalid redirect location: {e}") from e

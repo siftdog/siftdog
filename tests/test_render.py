@@ -363,6 +363,42 @@ async def test_login_headers_stay_with_the_site_they_were_sent_to():
     ]
 
 
+async def test_cookies_set_on_the_way_to_a_file_join_the_browsers():
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers.get("cookie"))
+        if request.url.path == "/one":
+            headers = {"location": "/two", "set-cookie": "b=new; Path=/"}
+            return httpx.Response(302, headers=headers)
+        return httpx.Response(200, text="ok")
+
+    fetcher = resource_fetcher(handler)
+    url = "https://a.example.com/one"
+    await fetcher.fetch_resource(url, headers={"cookie": "a=1; b=old"})
+    await fetcher.fetch_resource(url)
+    assert seen == ["a=1; b=old", "a=1; b=new", None, "b=new"]
+
+
+async def test_a_page_has_the_cookies_its_own_host_set():
+    """For the browser, which is given the page without the redirects that led to it."""
+
+    def handler(request):
+        hops = {
+            "https://a.example.com/": "https://b.example.com/",
+            "https://b.example.com/": "https://b.example.com/page",
+        }
+        url = str(request.url)
+        headers = [("set-cookie", f"{request.url.host[0]}{len(request.url.path)}=1; Path=/")]
+        if url in hops:
+            return httpx.Response(302, headers=[*headers, ("location", hops[url])])
+        return httpx.Response(200, html="<p>Hi</p>", headers=headers)
+
+    page = await resource_fetcher(handler).fetch("https://a.example.com/")
+    assert page.url == "https://b.example.com/page"
+    assert page.set_cookies == ["b1=1; Path=/", "b5=1; Path=/"]
+
+
 async def test_every_host_on_the_way_to_a_file_is_reported_before_it_is_asked():
     visited, asked = [], []
 
@@ -885,6 +921,33 @@ async def render_with(handler, allow=None):
     fetcher = OfflineFetcher(httpx.AsyncClient(transport=httpx.MockTransport(handler)), s)
     async with Renderer.open(s, fetcher) as renderer:
         return await render(renderer, fetcher, allow=allow)
+
+
+@needs_browser
+async def test_a_pages_own_cookies_reach_its_scripts_requests_and_no_other_page():
+    asked = []
+
+    def handler(request):
+        path, cookie = request.url.path, request.headers.get("cookie")
+        asked.append((path, cookie))
+        if path == "/":  # as sites that check for cookies do
+            headers = {"location": "/start", "set-cookie": "visit=1; Path=/"}
+            return httpx.Response(302, headers=headers)
+        if path == "/start":
+            html = SHELL.format(head='<script src="/app.js"></script>', body="")
+            headers = {"set-cookie": "session=1; Path=/; HttpOnly"}
+            return httpx.Response(200, html=html, headers=headers)
+        if path == "/app.js":
+            script = {"content-type": "text/javascript"}
+            return httpx.Response(200, text=WRITE_ARTICLE, headers=script)
+        return httpx.Response(200 if cookie else 403, json=ARTICLE)
+
+    for _ in range(2):  # the second time, as another key's request would
+        asked.clear()
+        page, _entry = await render_with(handler)
+        assert ARTICLE["title"] in page.html
+        assert asked[:2] == [("/", None), ("/start", "visit=1")]
+        assert ("/api/article.json", "visit=1; session=1") in asked
 
 
 @needs_browser
