@@ -433,7 +433,8 @@ agent with `siftdog keys create <agent-name>`; clients send theirs as
 refuses every request until one does. The Docker image sets `KEY_STORE=/data/keys.json`, so it
 starts without keys too. Keys you make yourself still work in `API_KEYS`. If a proxy in
 front of Siftdog already authenticates every request, `ALLOW_NO_AUTH=true` lets it start without
-keys.
+keys. It also turns off the refusal described above: with `KEY_STORE` set and no keys yet, the
+server answers every request until the first key is made. Set it only when that proxy is in place.
 
 ### How do I replace, expire or revoke a key?
 `siftdog keys rotate <agent>` (Docker Compose: `docker compose exec api siftdog keys rotate
