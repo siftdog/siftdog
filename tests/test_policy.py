@@ -831,3 +831,26 @@ def test_a_rewrite_with_the_same_size_and_times_is_noticed(tmp_path):
         before.st_mtime_ns,
     )
     assert policies.resolve(old_key) is None and policies.resolve(new_key).name == "a"
+
+
+# Keys kept apart
+
+
+def test_cookies_do_not_pass_between_keys(tmp_path, hits):
+    """All keys share one HTTP client: a cookie a site sets for one key's fetch must not be sent
+    with another key's, or the site could link them and show one key the other's session."""
+    sent = []
+
+    def handler(request):
+        sent.append(request.headers.get("cookie"))
+        headers = {"set-cookie": f"visitor={len(sent)}; Path=/; Max-Age=3600"}
+        text = "This page sets a cookie for every visitor it hasn't seen before. " * 5
+        html = f"<html><body><article><p>{text}</p></article></body></html>"
+        return httpx.Response(200, html=html, headers=headers)
+
+    transport = httpx.MockTransport(handler)
+    with client(tmp_path, hits, ["k-one", "k-two"], text="", transport=transport) as api:
+        for key in ("k-one", "k-two", "k-one"):
+            r = api.post("/extract", json={"urls": "https://site.example/"}, headers=auth(key))
+            assert r.status_code == 200 and r.json()["results"]
+    assert sent == [None, None, None]

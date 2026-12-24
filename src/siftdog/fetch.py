@@ -16,7 +16,9 @@ import ipaddress
 import socket
 import zlib
 from collections.abc import Callable
+from contextlib import aclosing
 from dataclasses import dataclass
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from urllib.parse import urljoin, urlsplit
 
 import anyio
@@ -174,6 +176,10 @@ def public_only_transport(backend: httpcore.AsyncNetworkBackend | None = None):
 
 class Fetcher:
     def __init__(self, client: httpx.AsyncClient, settings: Settings):
+        # All keys share this client, so it must never keep a cookie: a site could link the
+        # requests of different keys, and one key could be shown pages from another's session.
+        # Cookies last for one fetch (see `_fetch`).
+        client.cookies = CookieJar(policy=DefaultCookiePolicy(allowed_domains=()))
         self._client = client
         self._settings = settings
         self.sanitize = settings.sanitize_content  # read by callers of extract()
@@ -204,19 +210,23 @@ class Fetcher:
             raise FetchError(f"timed out after {timeout:g}s") from None
 
     async def _fetch(self, url: str, allow: Callable[[str], bool] | None = None) -> Page:
+        cookies = httpx.Cookies()  # for this fetch only: some sites set one and redirect
         for _ in range(MAX_REDIRECTS + 1):
             await self._check_url(url, allow)
             try:
-                async with self._client.stream(
+                request = self._client.build_request(
                     "GET",
                     url,
-                    follow_redirects=False,
                     timeout=self._settings.fetch_timeout,
                     headers={
                         "User-Agent": self._settings.user_agent,
                         "Accept-Encoding": ACCEPT_ENCODING,
                     },
-                ) as resp:
+                )
+                cookies.set_cookie_header(request)
+                resp = await self._client.send(request, stream=True, follow_redirects=False)
+                async with aclosing(resp):
+                    cookies.extract_cookies(resp)
                     if resp.is_redirect:
                         location = resp.headers.get("location")
                         if not location:

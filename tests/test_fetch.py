@@ -43,6 +43,32 @@ async def test_blocks_redirect_to_private_address():
         await fetcher(handler).fetch("http://93.184.216.34/")
 
 
+async def test_cookies_last_for_one_fetch():
+    """Redirects within a fetch get the cookies set on the way (some sites redirect forever
+    without them); the next fetch, which may be another key's, starts without any."""
+    sent = []
+
+    def handler(request):
+        sent.append((request.url.host, request.url.path, request.headers.get("cookie")))
+        if request.url.path == "/":
+            headers = {"location": "/page", "set-cookie": "session=1; Path=/; Max-Age=3600"}
+            return httpx.Response(302, headers=headers)
+        if request.url.path == "/page":
+            return httpx.Response(302, headers={"location": "http://93.184.216.35/end"})
+        return httpx.Response(200, html="<p>Hi</p>", headers={"set-cookie": "seen=1; Path=/"})
+
+    f = fetcher(handler)
+    one_fetch = [
+        ("93.184.216.34", "/", None),
+        ("93.184.216.34", "/page", "session=1"),
+        ("93.184.216.35", "/end", None),  # another site
+    ]
+    await f.fetch("http://93.184.216.34/")
+    assert sent == one_fetch
+    await f.fetch("http://93.184.216.34/")
+    assert sent == one_fetch * 2
+
+
 @pytest.mark.parametrize(
     "address",
     [
