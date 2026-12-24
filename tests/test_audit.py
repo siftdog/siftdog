@@ -44,6 +44,21 @@ def audited_client(tmp_path, hits):
 AUTH = {"Authorization": "Bearer k-docs"}
 
 
+@pytest.mark.parametrize("checks", ["record", "off"])
+def test_a_password_in_a_domain_never_reaches_the_record(audited_client, tmp_path, checks):
+    # Read as a domain, the URL loses its scheme, and with it what marks the password as one.
+    password = "hunter" + "2-correct-horse"  # built at run time: secret scanners
+    policy = f'[keys.docs]\nkey = "k-docs"\nleak_checks = "{checks}"'
+    with audited_client(policy) as api:
+        url = f"https://admin:{password}@docs.example.com/"
+        body = {"query": "install", "include_domains": [url], "exclude_domains": [url + "x"]}
+        assert api.post("/search", json=body, headers=AUTH).status_code == 200
+    text = (tmp_path / "audit.jsonl").read_text()
+    assert password not in text
+    (rec,) = records(tmp_path / "audit.jsonl")
+    assert rec["include_domains"] == rec["exclude_domains"] == ["docs.example.com"]
+
+
 def test_search_record_has_key_query_scope_fetches_and_results(audited_client, tmp_path):
     with audited_client() as api:
         resp = api.post(

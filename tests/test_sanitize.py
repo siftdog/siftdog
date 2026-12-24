@@ -98,6 +98,11 @@ def test_xml_declared_pages_keep_hidden_text_out_and_links_in(declaration):
         f"<div hidden><p>{VISIBLE}</p><p>{INJECTION}</p></div>",
         f'<!doctype html><html style="opacity:0"><body><p>{INJECTION}</p></body></html>',
         f'<html aria-hidden="true"><body><p>{INJECTION}</p></body></html>',
+        # Not starting with <html> or a doctype, a page parses to its body's only element:
+        # a hidden <html> or <body> is above it.
+        f"<!--x--><html hidden><body><div><p>{INJECTION}</p></div></body></html>",
+        f'<!--x--><html style="opacity:0"><body><div><p>{INJECTION}</p></div></body></html>',
+        f'<!--x--><html><body style="font-size:0"><div><p>{INJECTION}</p></div></body></html>',
     ],
 )
 def test_a_hidden_page_root_hides_everything(html):

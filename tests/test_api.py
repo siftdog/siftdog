@@ -51,6 +51,10 @@ def test_search_domain_filters(make_client):
         "other.org.",
         "https://Other.org/x",
         "other.org:443",
+        "//other.org/x",
+        "https://user:pass@other.org/",
+        "other.org/r?u=https://evil.example/",  # the domain is the one before the path
+        "other.org\\x",
     ],
 )
 def test_domains_are_read_however_they_are_written(written):
@@ -58,7 +62,14 @@ def test_domains_are_read_however_they_are_written(written):
     assert domain_matches("https://www.other.org/page", [written])
 
 
-@pytest.mark.parametrize("written", ["", " ", ".", "*.", "https://"])
+@pytest.mark.parametrize(
+    "written, name", [("[::1]:8080", "::1"), ("https://[2001:db8::1]/", "2001:db8::1")]
+)
+def test_ip_addresses_in_domains(written, name):
+    assert request_domain(written) == name
+
+
+@pytest.mark.parametrize("written", ["", " ", ".", "*.", "https://", "user@", "[]"])
 def test_a_domain_with_no_name_in_it_matches_nothing(written):
     assert request_domain(written) == ""
     assert not domain_matches("https://other.org/", [written])

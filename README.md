@@ -480,9 +480,11 @@ accepted but ignored; relevance scores come from BM25, not a neural reranker.
 
 `include_domains` and `exclude_domains` take a domain however it is written (`example.com`,
 `*.example.com`, `.example.com` or a URL), and match its subdomains. The path and domain filters
-of `/crawl` and `/map` are regular expressions of up to 1,000 characters, checked against the
-page each link leads to after redirects as well as the link itself. A pattern too slow to match
-is refused with `400`.
+of `/crawl` and `/map` are Python regular expressions of up to 1,000 characters each, at most 100
+in a request. They are checked against each link, and when a link redirects, also against the
+page it leads to: `/crawl` returns that page, and both endpoints follow its links, only if it
+passes too. `/map` lists links as they are written on the page. A pattern too large (very
+large repeat counts), nested too deeply or too slow to match is refused with `400`.
 
 ## Search providers
 

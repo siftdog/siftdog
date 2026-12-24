@@ -33,6 +33,9 @@ TEXT_TYPES = ("text/html", "application/xhtml+xml", "text/plain", "application/x
 # Compressed bodies are inflated here, not by httpx (see `_Inflater`), so only these are asked for.
 ACCEPT_ENCODING = "gzip, deflate"
 _WBITS = {"gzip": 16 + zlib.MAX_WBITS, "x-gzip": 16 + zlib.MAX_WBITS, "deflate": zlib.MAX_WBITS}
+# Compressions this server can't read. Other values ("identity", or "UTF-8" and the like from a
+# misconfigured server) are ignored, as httpx and browsers ignore them.
+_UNREAD = {"br", "zstd", "compress", "x-compress"}
 
 
 BLOCKED = "blocked by this key's domain policy"
@@ -243,9 +246,9 @@ class Fetcher:
         decompression, and decompression stops as soon as it is passed."""
         limit = self._settings.fetch_max_bytes
         encoding = resp.headers.get("content-encoding", "").lower()
-        codings = [c for c in map(str.strip, encoding.split(",")) if c not in ("", "identity")]
-        if len(codings) > 1 or (codings and codings[0] not in _WBITS):
-            raise FetchError(f"unsupported content encoding: {', '.join(codings)[:100]}")
+        codings = [c for c in map(str.strip, encoding.split(",")) if c in _WBITS or c in _UNREAD]
+        if len(codings) > 1 or (codings and codings[0] in _UNREAD):
+            raise FetchError(f"unsupported content encoding: {', '.join(codings)}")
         if resp.is_stream_consumed:  # a body given in memory, as httpx.MockTransport gives it
             if len(resp.content) > limit:
                 raise FetchError("response too large")

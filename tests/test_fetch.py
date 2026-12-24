@@ -288,16 +288,39 @@ async def test_a_compression_bomb_stops_at_the_size_limit(monkeypatch):
     assert made and sum(made) <= 1_000_001  # never more than the limit, plus the byte that tells
 
 
-async def test_unknown_or_stacked_encodings_are_refused():
-    for header in ("gzip, gzip", "br", "compress"):
+@pytest.mark.parametrize("header", ["gzip, gzip", "deflate, gzip", "br", "zstd", "compress"])
+async def test_stacked_or_unread_compressions_are_refused(header):
+    def handler(request):
+        return httpx.Response(
+            200, headers={"content-type": "text/html", "content-encoding": header}, content=b""
+        )
 
-        def handler(request, header=header):
-            return httpx.Response(
-                200, headers={"content-type": "text/html", "content-encoding": header}, content=b""
-            )
+    with pytest.raises(FetchError, match="unsupported content encoding"):
+        await fetcher(handler).fetch("http://93.184.216.34/")
 
-        with pytest.raises(FetchError, match="unsupported content encoding"):
-            await fetcher(handler).fetch("http://93.184.216.34/")
+
+@pytest.mark.parametrize("header", ["UTF-8", "none", "binary", "identity, text", "8bit"])
+async def test_encodings_that_are_not_compressions_are_ignored(header):
+    # What misconfigured servers send: httpx and browsers read the body as it is.
+    def handler(request):
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html", "content-encoding": header},
+            content=streamed(b"<p>caf\xc3\xa9</p>"),
+        )
+
+    assert (await fetcher(handler).fetch("http://93.184.216.34/")).html == "<p>café</p>"
+
+
+async def test_a_compression_next_to_a_value_that_is_not_one_is_read():
+    def handler(request):
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html", "content-encoding": "UTF-8, gzip"},
+            content=streamed(compressed("gzip", b"<p>hi</p>")),
+        )
+
+    assert (await fetcher(handler).fetch("http://93.184.216.34/")).html == "<p>hi</p>"
 
 
 async def test_a_broken_compressed_body_fails_the_fetch():

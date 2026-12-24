@@ -119,7 +119,19 @@ async def test_the_budget_covers_the_whole_traversal(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "pattern, error", [("(", "invalid path/domain regex"), ("a" * 1001, "over 1000 characters")]
+    "pattern, error",
+    [
+        ("(", "invalid path/domain regex"),
+        ("a" * 1001, "over 1000 characters"),
+        # `regex` would write these out when building them: 300 MB, then more than memory holds.
+        ("(?:a{1000}){1000}", "too large"),
+        ("(?:(?:(?:a{1000}){1000}){1000})", "too large"),
+        ("(?:a{10}|b{10}){1001}", "too large"),
+        # `regex`'s parser runs out of recursion where `re`'s doesn't, and `re`'s past 400 levels.
+        ("(?:" * 200 + ")" * 200, "nested too deeply"),
+        ("(" * 500 + ")" * 500, "nested too deeply"),
+        (r"\p{L}+", "invalid path/domain regex"),  # `regex` syntax only: `re` never took it
+    ],
 )
 async def test_unusable_patterns_are_refused(pattern, error):
     with pytest.raises(FilterError, match=error):
@@ -128,6 +140,47 @@ async def test_unusable_patterns_are_refused(pattern, error):
             site({"/": ""}),
             fetch_leaves=False,
         )
+
+
+async def test_patterns_are_limited_in_number_and_in_size_together():
+    fine = MapRequest(url="https://a.example/", select_paths=["a{5000}"] * 10)
+    await traverse(fine, site({"/": ""}), fetch_leaves=False)  # 50,000 together is the most
+    for req in (
+        MapRequest(url="https://a.example/", select_paths=["a{5000}"] * 11),
+        MapRequest(url="https://a.example/", select_paths=["/a"] * 60, exclude_paths=["/b"] * 41),
+    ):
+        with pytest.raises(FilterError, match="too large|too many"):
+            await traverse(req, site({"/": ""}), fetch_leaves=False)
+
+
+async def test_ordinary_patterns_still_work():
+    fetcher = site({"/": "/en/api/v2/x.html /fr/guide /en/api/v10/y.html", "/en/api/v2/x.html": ""})
+    req = MapRequest(
+        url="https://a.example/",
+        max_depth=2,
+        select_paths=[r"^/(en|fr)/api/v[0-9]+/.*\.html$", "^/$"],
+        exclude_paths=[r"(?i)/V10/"],
+    )
+    _, found, _ = await traverse(req, fetcher, fetch_leaves=False)
+    assert found == ["https://a.example/", "https://a.example/en/api/v2/x.html"]
+
+
+async def test_each_link_is_matched_once_however_many_pages_have_it(monkeypatch):
+    # Links past max_breadth come up again on every page; their verdict is remembered.
+    pages = {"/": " ".join(f"/p{i}" for i in range(30))}
+    pages.update({f"/p{i}": " ".join(f"/q{j}" for j in range(200)) for i in range(30)})
+    searched = []
+    req = CrawlRequest(url="https://a.example/", max_depth=2, max_breadth=5, select_paths=["/"])
+    search = crawl._UrlFilter._matches
+
+    def counted(self, patterns, text):
+        if patterns:
+            searched.append(text)
+        return search(self, patterns, text)
+
+    monkeypatch.setattr(crawl._UrlFilter, "_matches", counted)
+    await traverse(req, site(pages), fetch_leaves=True)
+    assert len(searched) == len(set(searched)) > 200
 
 
 def test_a_slow_pattern_is_a_400(make_client, monkeypatch):
