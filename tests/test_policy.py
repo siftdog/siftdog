@@ -4,6 +4,7 @@ endpoint over REST and MCP."""
 import errno
 import hashlib
 import os
+import re
 import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -451,6 +452,23 @@ def test_international_domains_match_either_way(rule, host):
 def test_a_rule_that_could_never_match_is_an_error():
     with pytest.raises(PolicyError, match="isn't a domain name"):
         parse_policy("a", {"blocked_domains": ["ok.example", "b\u00ad\u2100.example"]})
+
+
+@pytest.mark.parametrize("empty", ["", " ", ".", "*.", "*.."])
+@pytest.mark.parametrize("key", ["allowed_domains", "blocked_domains"])
+def test_an_empty_domain_entry_is_an_error_not_any_domain(key, empty):
+    # Dropped, it left allowed_domains = () in a [keys.*] section: any domain, over [default]'s.
+    with pytest.raises(PolicyError, match=re.escape(f"{key}: {empty!r} isn't a domain name")):
+        parse_policy("a", {key: ["python.org", empty]})
+    text = f'[default]\nallowed_domains = ["python.org"]\n[keys.a]\nkey = "k1"\n{key} = ["{empty}"]'
+    with pytest.raises(PolicyError, match="isn't a domain name"):
+        PolicySet.load([], policy=text)
+
+
+def test_an_empty_list_of_domains_is_still_no_rule():
+    assert parse_policy("a", {"allowed_domains": [], "blocked_domains": []}).allows_url(
+        "https://any.example/"
+    )
 
 
 # urllib raises ValueError for the first two; httpx refuses the third.

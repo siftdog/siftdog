@@ -87,6 +87,28 @@ async def test_brave_pages_until_it_has_enough():
     assert [r.url.params["offset"] for r in seen] == ["0", "1"]
 
 
+async def test_brave_keeps_the_first_page_when_the_next_is_rate_limited(caplog):
+    # Plans allowing one request a second refuse the second page sent straight after the first.
+    def responder(request):
+        if request.url.params["offset"] != "0":
+            return httpx.Response(429)
+        results = [{"title": "t", "url": f"https://x.example/{i}"} for i in range(20)]
+        return httpx.Response(200, json={"web": {"results": results}})
+
+    client, _ = recording(responder)
+    with caplog.at_level(logging.WARNING, logger="siftdog.providers"):
+        hits = await run(BraveProvider(client, KEY), max_results=30)
+    assert len(hits) == 20
+    assert "Brave: page 2 failed, returning 20 results: Brave rate limit" in caplog.text
+    assert "rust async" not in caplog.text  # never the query
+
+
+async def test_brave_fails_when_the_first_page_does():
+    client, _ = recording(reply(429))
+    with pytest.raises(ProviderError, match="rate limit"):
+        await run(BraveProvider(client, KEY), max_results=30)
+
+
 # Exa
 
 
@@ -182,6 +204,22 @@ async def test_mojeek_pages_by_what_the_plan_returns():
     hits = await run(MojeekProvider(client, KEY), max_results=40)
     assert len(hits) == 25
     assert [r.url.params["s"] for r in seen] == ["1", "11", "21"]
+
+
+@pytest.mark.parametrize(
+    "later",
+    [httpx.Response(500), httpx.Response(200, json={"response": {"status": "ERROR: Limit"}})],
+)
+async def test_mojeek_keeps_earlier_pages_when_a_later_one_fails(later):
+    def responder(request):
+        if request.url.params["s"] != "1":
+            return later
+        urls = [f"https://x.example/{i}" for i in range(10)]
+        return httpx.Response(200, json=mojeek([{"title": "t", "url": u} for u in urls], 40))
+
+    client, _ = recording(responder)
+    hits = await run(MojeekProvider(client, KEY), max_results=40)
+    assert len(hits) == 10
 
 
 @pytest.mark.parametrize(

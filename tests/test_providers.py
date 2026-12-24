@@ -67,6 +67,21 @@ async def test_failure_on_a_later_page_keeps_earlier_results(caplog):
     assert "duckduckgo" in caplog.text
 
 
+async def test_a_later_page_that_errors_keeps_earlier_results(caplog):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("pageno") != "1":
+            return httpx.Response(504)  # or a timeout: SearXNG waits on its engines
+        return httpx.Response(200, json={"results": [result(1), result(2)]})
+
+    provider = SearxngProvider(
+        httpx.AsyncClient(transport=httpx.MockTransport(handler)), "http://sx"
+    )
+    with caplog.at_level(logging.WARNING, logger="siftdog.providers"):
+        hits = await search(provider)
+    assert [h.url for h in hits] == ["https://site1.example/", "https://site2.example/"]
+    assert "SearXNG: page 2 failed, returning 2 results: SearXNG returned HTTP 504" in caplog.text
+
+
 async def test_no_results_without_failing_engines_is_just_empty():
     assert await search(searxng({1: {"results": [], "unresponsive_engines": []}})) == []
 

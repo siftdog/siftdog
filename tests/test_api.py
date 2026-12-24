@@ -1,6 +1,9 @@
 import pytest
 from conftest import FakeAnswerer
 
+from siftdog.policy import request_domain
+from siftdog.search import domain_matches
+
 
 def test_search_basic(make_client):
     with make_client() as client:
@@ -37,6 +40,47 @@ def test_search_domain_filters(make_client):
         "https://docs.example.com/usage",
         "https://docs.example.com/install",
     }
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "other.org",
+        ".other.org",
+        "*.other.org",
+        "other.org.",
+        "https://Other.org/x",
+        "other.org:443",
+    ],
+)
+def test_domains_are_read_however_they_are_written(written):
+    assert request_domain(written) == "other.org"
+    assert domain_matches("https://www.other.org/page", [written])
+
+
+@pytest.mark.parametrize("written", ["", " ", ".", "*.", "https://"])
+def test_a_domain_with_no_name_in_it_matches_nothing(written):
+    assert request_domain(written) == ""
+    assert not domain_matches("https://other.org/", [written])
+
+
+def test_search_domain_filters_read_every_spelling(make_client):
+    with make_client() as client:
+        excluded = client.post(
+            "/search", json={"query": "x", "exclude_domains": ["*.other.org", "other.org."]}
+        ).json()
+        included = client.post(
+            "/search", json={"query": "x", "include_domains": [".example.com"]}
+        ).json()
+        nothing = client.post("/search", json={"query": "x", "include_domains": ["", "*."]})
+    assert "https://other.org/x" not in {r["url"] for r in excluded["results"]}
+    assert {r["url"] for r in included["results"]} == {
+        "https://docs.example.com/usage",
+        "https://docs.example.com/install",
+    }
+    # Not a search of every site, which is what include_domains with nothing in it would be.
+    assert nothing.status_code == 400
+    assert nothing.json() == {"detail": {"error": "include_domains has no domain name in it"}}
 
 
 def test_search_answer_and_images(make_client):

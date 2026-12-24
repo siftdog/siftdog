@@ -32,6 +32,7 @@ Rate limits are counted in memory, per server process, and reset when it restart
 import hashlib
 import hmac
 import logging
+import re
 import time
 import tomllib
 from collections import deque
@@ -86,6 +87,24 @@ def as_looked_up(domain: str) -> str:
 
 def _normalize_domain(domain: str) -> str:
     return domain.strip().lower().removeprefix("*.").rstrip(".")
+
+
+def request_domain(domain: str) -> str:
+    """A domain from a request's include_domains or exclude_domains, however it is written
+    ("*.Example.com", ".example.com", "example.com.", "https://example.com/page"), spelled as
+    `host_of` spells hosts: "example.com". "" when no name is left. Policy rules stay stricter
+    (parse_policy refuses what isn't a domain name): a request only narrows its own search."""
+    name = domain.strip().lower()
+    name = name.split("://", 1)[-1]
+    name = re.split(r"[/?#]", name, maxsplit=1)[0]
+    if not name.startswith("["):
+        name = re.sub(r":\d*$", "", name)  # a port
+    return as_looked_up(name.lstrip("*").strip("."))
+
+
+def request_domains(domains: Iterable[str]) -> list[str]:
+    """`request_domain` of each, without the empty ones and repeats."""
+    return list(dict.fromkeys(name for d in domains if (name := request_domain(d))))
 
 
 def domain_in(host: str, domains: Iterable[str]) -> bool:
@@ -151,8 +170,10 @@ def parse_policy(name: str, raw: dict[str, Any], base: Policy = UNRESTRICTED) ->
             domains = raw[key]
             if not isinstance(domains, list) or not all(isinstance(d, str) for d in domains):
                 raise PolicyError(f"[{name}]: {key} must be a list of domain names")
-            names = [d for d in map(_normalize_domain, domains) if d]
-            if wrong := [d for d in names if not as_looked_up(d)]:
+            # An entry left empty ("", ".", or a template variable that wasn't set) is an error,
+            # not skipped: an allowed_domains list with nothing left in it allows every domain.
+            names = list(map(_normalize_domain, domains))
+            if wrong := [d for d, n in zip(domains, names, strict=True) if not as_looked_up(n)]:
                 raise PolicyError(f"[{name}]: {key}: {wrong[0]!r} isn't a domain name")
             values[key] = tuple(map(as_looked_up, names))
     if "endpoints" in raw:

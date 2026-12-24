@@ -51,15 +51,10 @@ PathPatterns = Annotated[
 ]
 
 
-def _clip(text: str, max_chars: int) -> str:
-    text = text.strip()
-    if len(text) <= max_chars:
-        return text
-    return text[:max_chars].rstrip() + f"\n\n[... truncated at {max_chars} characters]"
-
-
-def _pages(results: list[ExtractResult], max_chars: int) -> str:
-    return "\n\n".join(f"## {r.url}\n\n{_clip(r.raw_content, max_chars)}" for r in results)
+def _pages(results: list[ExtractResult]) -> str:
+    """Pages as the operations returned them, already cut to max_chars, so that the audit log
+    has the hash of exactly the text shown (`truncated_sha256` when a page was cut)."""
+    return "\n\n".join(f"## {r.url}\n\n{r.raw_content}" for r in results)
 
 
 def transport_security(settings: Settings) -> TransportSecuritySettings:
@@ -135,7 +130,7 @@ def build_mcp(
             exclude_domains=exclude_domains or [],
         )
         try:
-            resp = await run_search(get_service(), req, policy_for(ctx))
+            resp = await run_search(get_service(), req, policy_for(ctx), max_chars=max_chars)
         except OperationError as e:
             raise ToolError(e.message) from e
         if not resp.results:
@@ -144,8 +139,7 @@ def build_mcp(
         for i, r in enumerate(resp.results, 1):
             date = f" · published {r.published_date}" if r.published_date else ""
             lines.append(
-                f"\n## {i}. {r.title}\n{r.url}\nrelevance {r.score:.2f}{date}\n\n"
-                f"{_clip(r.content, max_chars)}"
+                f"\n## {i}. {r.title}\n{r.url}\nrelevance {r.score:.2f}{date}\n\n{r.content}"
             )
         return "\n".join(lines)
 
@@ -165,11 +159,14 @@ def build_mcp(
         Use this when you already have the URLs, for example from siftdog_search results."""
         try:
             resp = await run_extract(
-                get_service(), ExtractRequest(urls=urls, format=format), policy_for(ctx)
+                get_service(),
+                ExtractRequest(urls=urls, format=format),
+                policy_for(ctx),
+                max_chars=max_chars,
             )
         except OperationError as e:
             raise ToolError(e.message) from e
-        parts = [_pages(resp.results, max_chars)] if resp.results else []
+        parts = [_pages(resp.results)] if resp.results else []
         if resp.failed_results:
             failed = "\n".join(f"- {f.url}: {f.error}" for f in resp.failed_results)
             parts.append(f"## Failed\n\n{failed}")
@@ -203,13 +200,15 @@ def build_mcp(
             allow_external=allow_external,
         )
         try:
-            resp = await run_crawl(get_service(), settings, req, policy_for(ctx))
+            resp = await run_crawl(
+                get_service(), settings, req, policy_for(ctx), max_chars=max_chars
+            )
         except OperationError as e:
             raise ToolError(e.message) from e
         if not resp.results:
             return f"No readable pages found from {resp.base_url}."
         header = f"# Crawled {len(resp.results)} pages from {resp.base_url}"
-        return f"{header}\n\n{_pages(resp.results, max_chars)}"
+        return f"{header}\n\n{_pages(resp.results)}"
 
     @mcp.tool(annotations=READ_ONLY)
     async def siftdog_map(

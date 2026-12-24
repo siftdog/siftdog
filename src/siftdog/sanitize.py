@@ -246,11 +246,14 @@ def strip_hidden_html(html: str) -> tuple[str, int]:
     hidden_set = set(hidden)
     roots = [el for el in hidden if not any(a in hidden_set for a in el.iterancestors())]
     with_text = sum(1 for el in roots if el.text_content().strip())
-    for el in roots:
-        if el.getparent() is not None:
-            el.drop_tree()  # keeps the element's tail text, which is outside it
     if not roots:
         return html, 0
+    # The element returned is the whole page (<html>, or a fragment's only element): if it's
+    # hidden, nothing on the page shows. It has no parent to be dropped from.
+    if tree in hidden_set:
+        return "", with_text
+    for el in roots:
+        el.drop_tree()  # keeps the element's tail text, which is outside it
     return lxml.html.tostring(tree, encoding="unicode"), with_text
 
 

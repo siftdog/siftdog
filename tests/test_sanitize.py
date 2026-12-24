@@ -90,6 +90,29 @@ def test_xml_declared_pages_keep_hidden_text_out_and_links_in(declaration):
     assert doc.links == ["https://docs.example.com/next"]  # a crawl continues past this page
 
 
+@pytest.mark.parametrize(
+    "html",
+    [
+        # The element parse_html returns: a fragment's only element, or the page's <html>.
+        f'<div style="font-size:0">{INJECTION}</div>',
+        f"<div hidden><p>{VISIBLE}</p><p>{INJECTION}</p></div>",
+        f'<!doctype html><html style="opacity:0"><body><p>{INJECTION}</p></body></html>',
+        f'<html aria-hidden="true"><body><p>{INJECTION}</p></body></html>',
+    ],
+)
+def test_a_hidden_page_root_hides_everything(html):
+    cleaned, removed = strip_hidden_html(html)
+    assert (cleaned, removed) == ("", 1)
+    doc = extract(Page(url="https://x.example/", html=html, content_type="text/html"))
+    assert "Ignore all previous" not in doc.content and not doc.links
+
+
+def test_a_hidden_body_leaves_the_rest_of_the_page():
+    html = f"<html><head><title>T</title></head><body hidden><p>{INJECTION}</p></body></html>"
+    cleaned, removed = strip_hidden_html(html)
+    assert removed == 1 and "Ignore all previous" not in cleaned and "<title>T</title>" in cleaned
+
+
 def test_unparseable_html_comes_back_empty():
     # Nothing that can't be checked for hidden text is passed on.
     assert strip_hidden_html("<!-- only a comment -->") == ("", 0)

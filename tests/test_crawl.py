@@ -1,0 +1,140 @@
+"""Site traversal for /crawl and /map: filters, redirects and agent-written patterns."""
+
+import asyncio
+
+import httpx
+import pytest
+
+from siftdog import crawl
+from siftdog.config import Settings
+from siftdog.crawl import FilterError, traverse
+from siftdog.fetch import Fetcher
+from siftdog.models import CrawlRequest, MapRequest
+
+TEXT = (
+    "This page has enough prose for the extractor to keep it as the main content, so that a "
+    "crawl returns it with its text rather than dropping it as empty."
+)
+
+
+def site(pages: dict[str, str], redirects: dict[str, str] | None = None) -> Fetcher:
+    """A Fetcher over `pages` (path or URL -> links on the page) and `redirects`."""
+    redirects = redirects or {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url, path = str(request.url), request.url.path
+        for key in (url, path):
+            if key in redirects:
+                return httpx.Response(302, headers={"location": redirects[key]})
+        for key in (url, path):
+            if key in pages:
+                links = "".join(f'<a href="{link}">link</a> ' for link in pages[key].split())
+                html = f"<html><body><article><h1>{path}</h1><p>{TEXT}</p>{links}</article>"
+                return httpx.Response(200, html=html + "</body></html>")
+        return httpx.Response(404)
+
+    settings = Settings(allow_private_networks=True, _env_file=None)
+    return Fetcher(httpx.AsyncClient(transport=httpx.MockTransport(handler)), settings)
+
+
+def urls(docs) -> list[str]:
+    return [d.url for d in docs]
+
+
+async def test_a_page_reached_by_two_links_is_returned_once():
+    fetcher = site({"/": "/docs /docs/", "/docs/": ""}, {"/docs": "/docs/"})
+    _, _, docs = await traverse(CrawlRequest(url="https://a.example/"), fetcher, fetch_leaves=True)
+    assert urls(docs) == ["https://a.example/", "https://a.example/docs/"]
+
+
+async def test_a_redirect_back_to_the_start_page_is_not_returned_again():
+    fetcher = site(
+        {"/": "http://a.example/ /about", "/about": ""}, {"http://a.example/": "https://a.example/"}
+    )
+    _, _, docs = await traverse(CrawlRequest(url="https://a.example/"), fetcher, fetch_leaves=True)
+    assert urls(docs) == ["https://a.example/", "https://a.example/about"]
+
+
+async def test_redirects_cannot_lead_outside_the_filters():
+    fetcher = site(
+        {"/": "/signin /go /fine", "/fine": "", "/admin/users": "", "https://b.example/login": ""},
+        {"/signin": "https://b.example/login", "/go": "/admin/users"},
+    )
+    req = CrawlRequest(url="https://a.example/", exclude_paths=["^/admin"])
+    _, _, docs = await traverse(req, fetcher, fetch_leaves=True)
+    assert urls(docs) == ["https://a.example/", "https://a.example/fine"]
+
+
+async def test_the_start_page_is_kept_wherever_it_redirects():
+    fetcher = site(
+        {"https://www.b.example/": "/next", "/next": ""},
+        {"https://a.example/": "https://www.b.example/"},
+    )
+    req = CrawlRequest(url="https://a.example/", allow_external=True, select_paths=["^/next"])
+    _, _, docs = await traverse(req, fetcher, fetch_leaves=True)
+    assert urls(docs) == ["https://www.b.example/", "https://www.b.example/next"]
+
+
+async def test_links_from_a_page_redirected_outside_the_filters_are_not_followed():
+    fetcher = site({"/": "/go", "/admin/": "/secret", "/secret": ""}, {"/go": "/admin/"})
+    req = MapRequest(url="https://a.example/", max_depth=3, exclude_paths=["^/admin"])
+    _, found, _ = await traverse(req, fetcher, fetch_leaves=False)
+    assert found == ["https://a.example/", "https://a.example/go"]
+
+
+SLOW = r"(.*?,){30}P"  # exponential time on a path with many commas
+
+
+async def test_a_slow_pattern_is_refused_without_stalling_the_server(monkeypatch):
+    monkeypatch.setattr(crawl, "MATCH_BUDGET", 0.3)
+    fetcher = site({"/": "/" + "1," * 40, "/x": ""})
+    ticks = 0
+
+    async def ticker():
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.01)
+            ticks += 1
+
+    beat = asyncio.create_task(ticker())
+    try:
+        with pytest.raises(FilterError, match="too slow"):
+            await traverse(
+                CrawlRequest(url="https://a.example/", select_paths=[SLOW]),
+                fetcher,
+                fetch_leaves=True,
+            )
+    finally:
+        beat.cancel()
+    assert ticks >= 5  # the event loop kept running while the pattern was matched
+
+
+async def test_the_budget_covers_the_whole_traversal(monkeypatch):
+    monkeypatch.setattr(crawl, "MATCH_BUDGET", 0)
+    fetcher = site({"/": "/a", "/a": ""})
+    with pytest.raises(FilterError, match="too slow"):
+        await traverse(
+            CrawlRequest(url="https://a.example/", select_paths=["/a"]), fetcher, fetch_leaves=True
+        )
+
+
+@pytest.mark.parametrize(
+    "pattern, error", [("(", "invalid path/domain regex"), ("a" * 1001, "over 1000 characters")]
+)
+async def test_unusable_patterns_are_refused(pattern, error):
+    with pytest.raises(FilterError, match=error):
+        await traverse(
+            MapRequest(url="https://a.example/", exclude_domains=[pattern]),
+            site({"/": ""}),
+            fetch_leaves=False,
+        )
+
+
+def test_a_slow_pattern_is_a_400(make_client, monkeypatch):
+    monkeypatch.setattr(crawl, "MATCH_BUDGET", 0)
+    with make_client() as client:
+        resp = client.post(
+            "/map", json={"url": "https://docs.example.com/", "select_paths": ["/install"]}
+        )
+    assert resp.status_code == 400
+    assert resp.json() == {"detail": {"error": "path/domain regex too slow to match: simplify it"}}

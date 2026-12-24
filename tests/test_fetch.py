@@ -1,5 +1,6 @@
 import asyncio
 import gc
+import zlib
 
 import httpcore
 import httpx
@@ -220,6 +221,104 @@ async def test_rejects_binary_content():
 
     with pytest.raises(FetchError, match="content type"):
         await fetcher(handler).fetch("http://93.184.216.34/doc.pdf")
+
+
+def compressed(coding: str, data: bytes) -> bytes:
+    wbits = {"gzip": 31, "deflate": 15, "raw-deflate": -15}[coding]
+    packer = zlib.compressobj(9, zlib.DEFLATED, wbits)
+    return packer.compress(data) + packer.flush()
+
+
+async def streamed(body: bytes):
+    """The body as a network sends it, in pieces (an in-memory body is never streamed)."""
+    for i in range(0, len(body), 4096):
+        yield body[i : i + 4096]
+
+
+@pytest.mark.parametrize(
+    "header, body",
+    [
+        ("gzip", compressed("gzip", b"<p>caf\xc3\xa9</p>" * 1000)),
+        ("x-gzip", compressed("gzip", b"<p>caf\xc3\xa9</p>" * 1000)),
+        ("deflate", compressed("deflate", b"<p>caf\xc3\xa9</p>" * 1000)),
+        ("deflate", compressed("raw-deflate", b"<p>caf\xc3\xa9</p>" * 1000)),  # no zlib header
+        ("identity", b"<p>caf\xc3\xa9</p>" * 1000),
+    ],
+)
+async def test_compressed_pages_are_read(header, body):
+    def handler(request):
+        assert request.headers["accept-encoding"] == "gzip, deflate"
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html", "content-encoding": header},
+            content=streamed(body),
+        )
+
+    page = await fetcher(handler).fetch("http://93.184.216.34/")
+    assert page.html == "<p>café</p>" * 1000
+
+
+async def test_a_compression_bomb_stops_at_the_size_limit(monkeypatch):
+    # 20 MB of zeros in about 20 KB. httpx would have inflated each network chunk in full.
+    body = compressed("gzip", b"\0" * 20_000_000)
+    made, inflate = [], zlib.decompressobj
+
+    class Watched:
+        def __init__(self, wbits):
+            self._inner = inflate(wbits)
+
+        def decompress(self, data, max_length=0):
+            made.append(len(out := self._inner.decompress(data, max_length)))
+            return out
+
+        def flush(self):
+            return self._inner.flush()
+
+    monkeypatch.setattr("siftdog.fetch.zlib.decompressobj", Watched)
+
+    def handler(request):
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html", "content-encoding": "gzip"},
+            content=streamed(body),
+        )
+
+    with pytest.raises(FetchError, match="response too large"):
+        await fetcher(handler, fetch_max_bytes=1_000_000).fetch("http://93.184.216.34/")
+    assert made and sum(made) <= 1_000_001  # never more than the limit, plus the byte that tells
+
+
+async def test_unknown_or_stacked_encodings_are_refused():
+    for header in ("gzip, gzip", "br", "compress"):
+
+        def handler(request, header=header):
+            return httpx.Response(
+                200, headers={"content-type": "text/html", "content-encoding": header}, content=b""
+            )
+
+        with pytest.raises(FetchError, match="unsupported content encoding"):
+            await fetcher(handler).fetch("http://93.184.216.34/")
+
+
+async def test_a_broken_compressed_body_fails_the_fetch():
+    def handler(request):
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html", "content-encoding": "gzip"},
+            content=streamed(b"nope"),
+        )
+
+    with pytest.raises(FetchError, match="could not decompress"):
+        await fetcher(handler).fetch("http://93.184.216.34/")
+
+
+@pytest.mark.parametrize("header", ["text/HTML; charset=utf-8", "Text/Plain", "APPLICATION/XML"])
+async def test_media_types_are_case_insensitive(header):
+    def handler(request):
+        return httpx.Response(200, headers={"content-type": header}, content=b"<p>hi</p>")
+
+    page = await fetcher(handler).fetch("http://93.184.216.34/")
+    assert page.content_type == header.split(";")[0].lower()
 
 
 async def test_user_agent_names_the_running_version():

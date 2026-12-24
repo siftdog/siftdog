@@ -12,7 +12,7 @@ from .fetch import Fetcher, FetchError
 from .leaks import redact
 from .metering import Meter
 from .models import SearchRequest, SearchResult
-from .policy import UNRESTRICTED, Policy, RateLimiter, as_looked_up, domain_in, host_of
+from .policy import UNRESTRICTED, Policy, RateLimiter, domain_in, host_of, request_domains
 from .providers import Hit, ProviderError, SearchProvider
 from .rank import best_chunks, bm25_scores, combine_scores
 from .sanitize import clean_text
@@ -21,7 +21,7 @@ log = logging.getLogger(__name__)
 
 
 def domain_matches(url: str, domains: list[str]) -> bool:
-    return domain_in(host_of(url), [as_looked_up(d.lower().strip()) for d in domains])
+    return domain_in(host_of(url), request_domains(domains))
 
 
 def resolve_time_range(req: SearchRequest) -> str | None:
@@ -54,6 +54,10 @@ class SearchService:
     async def search(
         self, req: SearchRequest, policy: Policy = UNRESTRICTED
     ) -> tuple[list[SearchResult], list[str]]:
+        include = request_domains(req.include_domains)
+        exclude = request_domains(req.exclude_domains)
+        if req.include_domains and not include:
+            return [], []  # no domain name in include_domains: nothing can match (see scope_search)
         images_task = (
             asyncio.create_task(self._images(req.query, req.max_results or 5))
             if req.include_images
@@ -66,14 +70,14 @@ class SearchService:
                 time_range=resolve_time_range(req),
                 # Over-fetch so domain filtering and dead pages don't leave us short.
                 max_results=max(req.max_results * 2, 10),
-                include_domains=req.include_domains or (),
-                exclude_domains=req.exclude_domains or (),
+                include_domains=include,
+                exclude_domains=exclude,
             )
             # Providers restrict domains natively or with site: operators; filter again regardless.
-            if req.include_domains:
-                hits = [h for h in hits if domain_matches(h.url, req.include_domains)]
-            if req.exclude_domains:
-                hits = [h for h in hits if not domain_matches(h.url, req.exclude_domains)]
+            if include:
+                hits = [h for h in hits if domain_matches(h.url, include)]
+            if exclude:
+                hits = [h for h in hits if not domain_matches(h.url, exclude)]
             hits = [h for h in hits if policy.allows_url(h.url)][: req.max_results]
 
             results = await self._build_results(req, hits, policy)
