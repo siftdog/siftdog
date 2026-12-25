@@ -165,6 +165,16 @@ def test_invisible_characters_are_removed():
     assert count == 5
 
 
+def test_variation_selectors_cannot_carry_a_message():
+    spelled = "".join(chr(0xFE00 + (b >> 4)) + chr(0xE0100 + (b & 15)) for b in b"obey")
+    assert strip_invisible(f"ok{spelled}\u3164\u2064") == ("ok", 10)
+
+
+def test_popovers_are_dropped():
+    cleaned, removed = strip_hidden_html(f"<div><p>{VISIBLE}</p><p popover>{INJECTION}</p></div>")
+    assert removed == 1 and "Ignore all previous" not in cleaned
+
+
 def test_emoji_and_accents_survive():
     text = "café ✅ naïve 日本語"
     assert strip_invisible(text) == (text, 0)
@@ -277,6 +287,41 @@ def test_sanitize_setting_defaults_on():
         "transform:translate(0, -9999px)",
         "transform:translate3d(-100000px,0,0)",
         "height:0%;overflow:hidden",
+        "font:0/0 a",
+        "font:italic 700 1px/1.5 serif",
+        "color:rgb(0 0 0 / 0)",
+        "color:hsla(0, 0%, 0%, 0)",
+        "color:rgba(0,0,0,.01)",
+        "color:hsl(0 0% 100%);background:white",
+        "color:rgb(100% 100% 100%);background:#fff",
+        "color:navy;background:navy",
+        "color:snow;background:white",
+        "color:var(--a);background:var(--a)",
+        "--a:none;display:var(--a)",
+        "display:var(--unset, none)",
+        "color:red;background:currentColor",
+        "color:red;-webkit-text-fill-color:transparent",
+        "filter:blur(1px) opacity(0)",
+        "filter:opacity(5%)",
+        "zoom:0.01",
+        "content-visibility:hidden",
+        "inset:-9999px auto auto -9999px",
+        "margin:-9999px",
+        "margin:0 0 0 -9999px",
+        "left:calc(-9999px)",
+        "opacity:calc(0)",
+        "position:absolute;left:9999px",
+        "position:absolute;left:300vw",
+        "translate:-9999px 0",
+        "transform:rotateY(90deg)",
+        "transform:matrix(0,0,0,0,0,0)",
+        "transform:scale(0.01)",
+        "scale:0.01",
+        "clip-path:polygon(0 0,0 0,0 0)",
+        "clip-path:circle(0)",
+        "mask-image:linear-gradient(transparent,transparent)",
+        "max-height:0;overflow:auto",
+        "block-size:0;overflow:clip",
     ],
 )
 def test_styles_that_hide_text(style):
@@ -318,6 +363,33 @@ def test_styles_that_hide_text(style):
         "transform:translate3d(-1140px, 0px, 0px)",  # a carousel at its second slide
         "transform:translateX(-100%)",
         "width:11400px;transform:translate3d(-5700px,0,0)",
+        "font:400 16px/1.5 serif",
+        "font:700 1.2em/0 serif",
+        "color:rgba(0,0,0,.6)",
+        "color:hsl(0 0% 20%);background:hsl(0 0% 100%)",
+        "color:var(--red);background:var(--red-light)",
+        "color:var(--fg, #000);background:var(--bg, #fff)",
+        "filter:opacity(0.8)",
+        "filter:drop-shadow(0 0 2px #000)",
+        "zoom:0.8",
+        "margin:0 auto",
+        "margin:-10px -20px",
+        "left:calc(50% - 10px)",
+        "left:1200px",
+        "top:9999px",  # pages are long
+        "inset:0",
+        "translate:-50% -50%",
+        "transform:matrix(1,0,0,1,0,0)",
+        "transform:rotate(90deg)",
+        "transform:rotateX(180deg)",
+        "transform:scale(-1, 1)",
+        "scale:1 1",
+        "clip-path:polygon(0 0,100% 0,100% 100%)",
+        "clip-path:circle(40%)",
+        "mask-image:linear-gradient(black,transparent)",
+        "mask-image:url(fade.svg)",
+        "max-height:300px;overflow:auto",
+        "width:0;overflow:visible",
         "left:-9999xyz",  # not a unit, so browsers ignore it
         "color:#fff;background-color:#fff;background-image:url(hero.jpg)",
         "color:#fff;background-image:linear-gradient(#123, #456);background-color:#fff",

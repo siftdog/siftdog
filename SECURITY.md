@@ -68,8 +68,8 @@ its build provenance and an SBOM; the SBOMs are also on the GitHub release as
 
 ## Out of scope
 
-- The documented limits of hidden-content cleaning: text hidden by a stylesheet, or in the colour of
-  another element's background, and content a page's scripts change on pages read from their HTML.
+- The documented limits of hidden-content cleaning: text hidden by a stylesheet, in a nearly
+  empty page's structured data, or in the colour of another element's background, and content a page's scripts change on pages read from their HTML.
   Instruction-like phrases in visible text are flagged, not removed, by design.
 - Vulnerabilities in Chromium itself: report those to the Chromium project. Tell us if the browser
   container, or the way Siftdog runs it, makes one worse.

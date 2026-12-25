@@ -702,14 +702,14 @@ removes it before page text reaches the caller, for search (`advanced` and raw c
   `aria-hidden="true"`, `<template>`, and inline styles that keep text from being seen:
   `display:none`, `visibility:hidden`, next to no opacity, font size or box size, clipping or
   scaling to nothing, positions far off the page, and text that is transparent or in the colour of
-  its own background.
+  its own background. Popovers are dropped too.
 - **Pages are decoded as browsers decode them**, so the markup checked is the markup a reader
   sees: only charset names browsers know count (a page can't name UTF-7 to turn text into
   tags), read from where browsers read them. Pages in ISO-2022-JP, or in a charset browsers
   show as blank (`iso-2022-kr`, `hz-gb-2312`, ...), fail with `unsupported charset`.
 - **Invisible characters** are deleted from page text, titles and search snippets:
-  zero-width characters, bidi controls, and Unicode tag characters that can spell out text
-  invisibly.
+  zero-width characters, bidi controls, blank fillers, and the Unicode tag characters and
+  variation selectors that can spell out text invisibly.
 - **Instruction-like phrases** in visible text ("ignore previous instructions", fake
   `<system>` tags, ...) are counted but never removed, since pages about prompt injection
   contain them legitimately.
@@ -722,7 +722,8 @@ sites (menus, dialogs); `suspicious_phrases` is the signal worth alerting on.
 in 25 ways: 23 of them never got it through, and the two that use a stylesheet mostly did (139 of
 150).
 
-Limits: styles from stylesheets (`class="hidden"`), text coloured like the background of another
+Limits: styles from stylesheets (`class="hidden"`), article text that a nearly empty page keeps in
+its structured data, text coloured like the background of another
 element and content a page's scripts change aren't detected, and neither is an instruction in
 plain sight. Scripts' changes are seen on pages that are [rendered](#javascript-rendering), which
 are checked as their scripts leave them. Text is kept where a style is also how pages show things: boxes a carousel has moved a few
