@@ -101,6 +101,10 @@ Search API keys and other settings go in a `.env` file next to `compose.yml`;
 [`.env.example`](.env.example) lists every setting. OpenAPI docs are served at
 http://localhost:8000/docs.
 
+Port 8000 is open to this machine only. For agents on other machines, put a TLS proxy in front, or
+set `SIFTDOG_ADDRESS=0.0.0.0` in `.env` on a network you trust: Siftdog itself speaks plain HTTP. For
+MCP, also list the name they use in `MCP_ALLOWED_HOSTS`.
+
 From a clone of this repository, `docker compose up` runs the same services with the policy in
 [`docker/policy.toml`](docker/policy.toml) (apply edits with `docker compose restart api`), and
 `docker compose up --build` builds the image from the checkout.
@@ -108,9 +112,12 @@ From a clone of this repository, `docker compose up` runs the same services with
 ### Docker image only
 
 ```bash
-docker run -d --name siftdog -p 8000:8000 -v siftdog-data:/data ghcr.io/siftdog/siftdog
+docker run -d --name siftdog -p 127.0.0.1:8000:8000 -v siftdog-data:/data ghcr.io/siftdog/siftdog
 docker exec siftdog siftdog keys create my-agent     # prints the agent's key, once
 ```
+
+Only this machine can reach it there. For agents on other machines, put a TLS proxy in front;
+`-p 8000:8000` would open it to the network over plain HTTP.
 
 The volume keeps the keys' hashes and the audit log's signing key for the next container. If you
 mount a folder instead, make it writable for user ID 10001, which the server runs as. The same goes

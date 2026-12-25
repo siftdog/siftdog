@@ -124,3 +124,9 @@ def test_the_server_runs_without_privileges(path):
     assert api["read_only"] is True and api["cap_drop"] == ["ALL"]
     assert api["security_opt"] == ["no-new-privileges:true"]
     assert "\nUSER siftdog\n" in (ROOT / "Dockerfile").read_text()
+
+
+@pytest.mark.parametrize("path", [SINGLE, CHECKOUT])
+def test_only_this_machine_reaches_the_server(path):
+    """It speaks plain HTTP, and the ports Docker publishes go around a host's firewall."""
+    assert load(path)["services"]["api"]["ports"] == ["${SIFTDOG_ADDRESS:-127.0.0.1}:8000:8000"]

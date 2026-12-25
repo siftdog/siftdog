@@ -8,7 +8,10 @@ services:
     image: ghcr.io/siftdog/siftdog:latest
     build: .
     ports:
-      - "8000:8000"
+      # This machine only: Siftdog speaks plain HTTP, so keys could be read on the way. For agents
+      # on other machines, put a TLS proxy in front, or on a network you trust set
+      # SIFTDOG_ADDRESS=0.0.0.0 in .env.
+      - "${SIFTDOG_ADDRESS:-127.0.0.1}:8000:8000"
     # Make a key for each agent with `docker compose exec api siftdog keys create <agent-name>`:
     # it's shown once, and the siftdog-data volume keeps only its hash. Until there's one, every
     # request is refused.
