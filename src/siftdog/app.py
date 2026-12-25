@@ -8,6 +8,7 @@ from urllib.parse import parse_qs
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.responses import JSONResponse
 from starlette.routing import Route
@@ -119,7 +120,9 @@ async def service_context(settings: Settings) -> AsyncIterator[SearchService]:
         )
 
 
-MAX_BODY = 1_000_000  # bytes. The largest /extract, 20 URLs of 16,384 characters, is a third of it.
+MAX_BODY = 1_000_000  # bytes. 20 URLs of 16,384 characters, all /extract takes, are a third of it.
+BODY_TIMEOUT = 30.0  # seconds for all of it to arrive
+MAX_ERRORS = 5  # that a 422 lists
 
 
 class LimitBody:
@@ -138,16 +141,21 @@ class LimitBody:
         size = int(declared) if declared.isdigit() and len(declared) < 20 else 0
         body = bytearray()
         more = size <= MAX_BODY
-        while more:
-            message = await receive()
-            if message["type"] != "http.request":  # the client hung up partway
-                return
-            body += message.get("body", b"")
-            size = len(body)
-            more = message.get("more_body", False) and size <= MAX_BODY
-        if size > MAX_BODY:
-            error = {"error": f"the request is over {MAX_BODY:,} bytes"}
-            response = JSONResponse({"detail": error}, 413, headers={"Connection": "close"})
+        status, error = 413, f"the request is over {MAX_BODY:,} bytes"
+        try:
+            async with asyncio.timeout(BODY_TIMEOUT):
+                while more:
+                    message = await receive()
+                    if message["type"] != "http.request":  # the client hung up partway
+                        return
+                    body += message.get("body", b"")
+                    size = len(body)
+                    more = message.get("more_body", False) and size <= MAX_BODY
+        except TimeoutError:
+            status, error = 408, f"the request took over {BODY_TIMEOUT:g}s to arrive"
+        if more or size > MAX_BODY:
+            headers = {"Connection": "close"}
+            response = JSONResponse({"detail": {"error": error}}, status, headers=headers)
             await response(scope, receive, send)
             return
         whole: Message | None = {"type": "http.request", "body": bytes(body), "more_body": False}
@@ -258,6 +266,14 @@ def create_app(
 
     app = FastAPI(title="siftdog", version=__version__, lifespan=lifespan)
     app.add_middleware(LimitBody)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(request: Request, e: RequestValidationError) -> JSONResponse:
+        """As FastAPI's, but for the first few errors, and without the caller's input again."""
+        errors = [
+            {k: error[k] for k in ("type", "loc", "msg")} for error in e.errors()[:MAX_ERRORS]
+        ]
+        return JSONResponse({"detail": errors}, 422)
 
     def current_audit() -> AuditLog | None:
         service = getattr(app.state, "service", None)

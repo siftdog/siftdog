@@ -78,6 +78,7 @@ async def test_cookies_last_for_one_fetch():
         "64:ff9b:1::a00:1",  # local-use NAT64
         "2002:a9fe:a9fe::1",  # 6to4 for 169.254.169.254
         "::a9fe:a9fe",  # IPv4-compatible 169.254.169.254
+        "5f00::1",  # segment identifiers
         "168.63.129.16",  # Azure's WireServer, on an address that counts as public
         "::ffff:168.63.129.16",
         "64:ff9b::a83f:8110",

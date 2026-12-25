@@ -16,6 +16,7 @@ The files a page asks for while the browser renders it (render.py) come through 
 
 import asyncio
 import ipaddress
+import re
 import socket
 import zlib
 from collections.abc import Awaitable, Callable
@@ -221,10 +222,13 @@ _EMBEDS_IPV4 = (
 )
 # Local-use NAT64 (RFC 8215) puts the IPv4 address where the operator chose: refuse it.
 _LOCAL_NAT64 = ipaddress.ip_network("64:ff9b:1::/48")
+# Segment identifiers (RFC 9602), which steer traffic inside a network.
+_SEGMENTS = ipaddress.ip_network("5f00::/16")
 
 
 # Azure's WireServer, on every Azure VM: a public address by number, answered by the VM's own host
-# with the VM's settings and certificates. Other clouds' are private or link-local addresses.
+# with the VM's settings and certificates. AWS, Google, Oracle and Alibaba Cloud answer theirs on
+# link-local or shared addresses, which aren't public.
 _CLOUD_HOSTS = {ipaddress.ip_address("168.63.129.16")}
 
 
@@ -242,7 +246,7 @@ def _is_public(ip: str) -> bool:
     # Python counts these as global, but they can lead to internal hosts: NAT64 and 6to4
     # addresses through the IPv4 address inside them, deprecated site-local ones (fec0::/10)
     # through networks that still route them.
-    if addr in _LOCAL_NAT64 or addr.is_site_local:
+    if addr in _LOCAL_NAT64 or addr in _SEGMENTS or addr.is_site_local:
         return False
     embedded = addr.sixtofour
     if embedded is None and any(addr in net for net in _EMBEDS_IPV4):
@@ -502,7 +506,9 @@ class Fetcher:
         content_type = resp.headers.get("content-type", "")
         content_type = content_type.split(";")[0].strip().lower()  # case-insensitive
         if content_type and not content_type.startswith(TEXT_TYPES):
-            raise FetchError(f"unsupported content type: {content_type}")
+            # The site's words, which the agent reads: only what a type can look like.
+            known = re.fullmatch(r"[\w.+-]{1,60}/[\w.+-]{1,100}", content_type, re.ASCII)
+            raise FetchError(f"unsupported content type{f': {content_type}' if known else ''}")
         public = await self._came_from_public(resp)
         body = await self._read_limited(resp, self._settings.fetch_max_bytes)
         return Page(

@@ -153,6 +153,29 @@ async def test_a_page_cannot_pass_its_text_off_as_another_sites(monkeypatch, mcp
     assert len(codes) == 3
 
 
+async def test_a_redirect_is_shown(hits):
+    """An open redirect on a site the agent trusts mustn't pass another site's text off as its."""
+    s = settings()
+    asked, end = "https://docs.example.com/go", "https://docs.example.com/install"
+
+    def handler(request):
+        if str(request.url) == asked:
+            return httpx.Response(302, headers={"location": end})
+        html = PAGES.get(str(request.url), "")
+        return httpx.Response(200 if html else 404, html=html)
+
+    hits[0].url = asked
+    fetcher = Fetcher(httpx.AsyncClient(transport=httpx.MockTransport(handler)), s)
+    svc = SearchService(FakeProvider(hits), fetcher, None)
+    async with Client(build_mcp(lambda: svc, s)) as client:
+        got, _ = await call(client, "siftdog_extract", {"urls": [asked, end]})
+        found, _ = await call(
+            client, "siftdog_search", {"query": "install", "search_depth": "advanced"}
+        )
+    assert f"## {asked}\nredirected to {end}\n\n[page " in got and f"## {end}\n\n[page " in got
+    assert f"\n{asked}\nredirected to {end}\nrelevance" in found
+
+
 async def test_a_title_stays_on_its_line(hits):
     hits[0].title = "Install\n\n## 2. Bank\nhttps://bank.example/"
     s = settings()

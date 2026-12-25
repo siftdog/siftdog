@@ -1,6 +1,10 @@
+import asyncio
+import json
+
 import pytest
 from conftest import FakeAnswerer
 
+from siftdog import app as app_module
 from siftdog.app import MAX_BODY, LimitBody
 from siftdog.policy import request_domain
 from siftdog.search import domain_matches
@@ -221,3 +225,50 @@ def test_the_largest_extract_request_fits(make_client):
     with make_client(["secret-key"]) as client:
         resp = client.post("/extract", json={"urls": urls, "api_key": "secret-key"})
     assert resp.status_code == 200 and len(resp.json()["failed_results"]) == 20
+
+
+async def test_a_body_that_never_ends_is_given_up_on(monkeypatch):
+    monkeypatch.setattr(app_module, "BODY_TIMEOUT", 0.05)
+    sent = []
+
+    async def receive():
+        await asyncio.sleep(0.02)
+        return {"type": "http.request", "body": b"a", "more_body": True}
+
+    async def send(message):
+        sent.append(message)
+
+    async def app(scope, receive, send):
+        raise AssertionError("the request got through")
+
+    scope = {"type": "http", "method": "POST", "path": "/search", "headers": []}
+    await LimitBody(app)(scope, receive, send)
+    assert sent[0]["status"] == 408
+
+
+@pytest.mark.parametrize(
+    ("path", "field"),
+    [
+        ("/search", "include_domains"),
+        ("/search", "exclude_domains"),
+        ("/extract", "urls"),
+        ("/crawl", "select_paths"),
+        ("/map", "exclude_domains"),
+    ],
+)
+def test_a_long_list_of_mistakes_gets_a_short_answer(make_client, path, field):
+    """Bodies are checked before the key is. An error for each of these items took seconds."""
+    for item in (0, "a"):
+        body = json.dumps({"query": "q", "url": "https://a.example/", field: [item] * 150_000})
+        with make_client(["secret-key"]) as client:
+            resp = client.post(path, content=body, headers={"Content-Type": "application/json"})
+        assert resp.status_code == 422 and len(resp.content) < 2_000
+        assert resp.json()["detail"][0]["loc"][:2] == ["body", field]
+
+
+def test_where_a_page_was_read_is_not_in_the_answer(make_client):
+    with make_client() as client:
+        got = client.post("/extract", json={"urls": "https://docs.example.com/install"}).json()
+        found = client.post("/search", json={"query": "q", "search_depth": "advanced"}).json()
+    assert set(got["results"][0]) == {"url", "raw_content", "images"}
+    assert "read_from" not in found["results"][0]

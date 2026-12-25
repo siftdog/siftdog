@@ -12,11 +12,11 @@ from conftest import PAGES
 from siftdog.app import service_context
 from siftdog.config import Settings
 from siftdog.extract import MAX_LINKS, extract
-from siftdog.extractor import ExtractError, Extractor
+from siftdog.extractor import ExtractError, Extractor, Patience, Ranking, _environment
 from siftdog.fetch import Page
 from siftdog.models import ExtractRequest, MapRequest, SearchRequest
 from siftdog.operations import run_extract, run_map
-from siftdog.rank import chunk
+from siftdog.rank import best_chunks, chunk
 from siftdog.render import _imports_relative
 
 INSTALL = "https://docs.example.com/install"
@@ -105,6 +105,62 @@ async def test_a_page_cannot_use_all_the_memory(monkeypatch, extractor):
     assert resource.prlimit(pid, resource.RLIMIT_AS)[0] == 2_000_000_000
 
 
+async def test_a_worker_finds_what_the_server_found(monkeypatch, extractor):
+    """A launcher can add to the server's module path, and user site-packages depend on HOME."""
+    monkeypatch.setattr(sys, "path", [*sys.path, "/added/by/a/launcher"])
+    assert _environment()["PYTHONPATH"].endswith(f"{os.pathsep}/added/by/a/launcher")
+    assert "pip" in (await extractor.extract(page(PAGES[INSTALL]), **OPTIONS)).content
+
+
+@pytest.mark.parametrize("path", ["", None, "/bin/false"])
+async def test_a_worker_that_cannot_start_is_in_the_log(monkeypatch, caplog, extractor, path):
+    monkeypatch.setattr(sys, "executable", path)
+    extractor.warm_up()  # doesn't stop the server from starting
+    with pytest.raises(ExtractError, match="couldn't start a page reader"):
+        await extractor.extract(page(PAGES[INSTALL]), **OPTIONS)
+    assert "page reader" in caplog.text
+
+
+async def test_why_a_worker_did_not_start_is_in_the_log(monkeypatch, caplog, extractor):
+    monkeypatch.setattr("siftdog.extractor._environment", lambda: {"PYTHONPATH": "/nowhere"})
+    monkeypatch.setattr(sys, "executable", sys._base_executable)
+    with pytest.raises(ExtractError):
+        await extractor.extract(page(PAGES[INSTALL]), **OPTIONS)
+    assert "No module named" in caplog.text
+
+
+async def test_a_worker_that_took_much_memory_is_replaced(monkeypatch, extractor):
+    await extractor.extract(page(PAGES[INSTALL]), **OPTIONS)
+    (worker,) = extractor._idle
+    monkeypatch.setattr("siftdog.extractor.RETIRE_AT", 1_000_000)
+    assert "pip" in (await extractor.extract(page(PAGES[INSTALL]), **OPTIONS)).content
+    assert not worker.alive and not extractor._idle and not extractor._all
+
+
+async def test_a_request_gives_up_on_a_site_of_slow_pages():
+    extractor = Extractor(seconds=0.5, workers=4)
+    try:
+        await extractor.extract(page(PAGES[INSTALL]), **OPTIONS)
+        patience = Patience()
+        reading = (
+            extractor.extract(page(ENDLESS), patience=patience, **OPTIONS) for _ in range(12)
+        )
+        errors = [str(e) for e in await asyncio.gather(*reading, return_exceptions=True)]
+        # One more can be under way when the third ends.
+        assert 3 <= sum("took over 0.5s" in e for e in errors) <= 4
+        assert sum(e.startswith("not read: ") for e in errors) >= 8
+    finally:
+        extractor.close()
+
+
+async def test_passages_are_chosen_where_the_page_is_read(extractor):
+    text = "\n\n".join(["All about gardens. " * 20, "How to install it. " * 20, "Prices. " * 40])
+    plain = Page(url=INSTALL, html=text, content_type="text/plain")
+    doc = await extractor.extract(plain, ranking=Ranking("install", 1), **OPTIONS)
+    assert (doc.passages, doc.relevance) == best_chunks("install", text, 1)
+    assert "How to install it" in doc.passages[0]
+
+
 async def test_closing_stops_every_worker():
     extractor = Extractor(seconds=60, workers=2)
     await extractor.extract(page(PAGES[INSTALL]), **OPTIONS)
@@ -147,6 +203,15 @@ async def test_the_server_reads_pages_in_other_processes_and_says_which_failed()
         service.provider = Provider()
         results, _ = await service.search(SearchRequest(query="q", search_depth="advanced"))
         assert results[0].content == "the snippet"
+
+
+def test_a_long_base_does_not_make_a_small_page_large():
+    items = "".join(f"<a href={i}>x</a><img src={i}>" for i in range(5_000))
+    html = f"<html><head><base href=https://a.example/{{}}/></head><body>{items}</body></html>"
+    doc = extract(page(html.format("a" * 7_000)))
+    assert 100 < len(doc.links) == len(doc.images) and sum(map(len, doc.links)) <= 1_000_000
+    doc = extract(page(html.format("a" * 9_000)))
+    assert doc.links == doc.images == []
 
 
 def test_a_page_gives_a_limited_number_of_links():

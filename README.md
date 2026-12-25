@@ -103,7 +103,8 @@ http://localhost:8000/docs.
 
 Port 8000 is open to this machine only. For agents on other machines, put a TLS proxy in front, or
 set `SIFTDOG_ADDRESS=0.0.0.0` in `.env` on a network you trust: Siftdog itself speaks plain HTTP. For
-MCP, also list the name they use in `MCP_ALLOWED_HOSTS`.
+MCP, also list the name they use in `MCP_ALLOWED_HOSTS`, with `:*` as well if it comes with a port:
+`MCP_ALLOWED_HOSTS=search.example.com,search.example.com:*`.
 
 From a clone of this repository, `docker compose up` runs the same services with the policy in
 [`docker/policy.toml`](docker/policy.toml) (apply edits with `docker compose restart api`), and
@@ -116,7 +117,8 @@ docker run -d --name siftdog -p 127.0.0.1:8000:8000 -v siftdog-data:/data ghcr.i
 docker exec siftdog siftdog keys create my-agent     # prints the agent's key, once
 ```
 
-Only this machine can reach it there. For agents on other machines, put a TLS proxy in front;
+Only this machine can reach it there (with Docker Engine 28 or later: before, others on its network
+could too). For agents on other machines, put a TLS proxy in front;
 `-p 8000:8000` would open it to the network over plain HTTP.
 
 The volume keeps the keys' hashes and the audit log's signing key for the next container. If you
@@ -706,7 +708,7 @@ removes it before page text reaches the caller, for search (`advanced` and raw c
 `/extract`, `/crawl` and the MCP tools. On by default; `SANITIZE_CONTENT=false` turns it off.
 
 - **Hidden elements** are dropped before extraction: the `hidden` attribute,
-  `aria-hidden="true"`, `<template>`, and inline styles that keep text from being seen:
+  `aria-hidden="true"`, `<template>`, and the common inline styles that keep text from being seen:
   `display:none`, `visibility:hidden`, next to no opacity, font size or box size, clipping or
   scaling to nothing, positions far off the page, and text that is transparent or in the colour of
   its own background. Popovers are dropped too.
@@ -734,7 +736,8 @@ its structured data, text coloured like the background of another
 element and content a page's scripts change aren't detected, and neither is an instruction in
 plain sight. Scripts' changes are seen on pages that are [rendered](#javascript-rendering), which
 are checked as their scripts leave them. Text is kept where a style is also how pages show things: boxes a carousel has moved a few
-thousand pixels, or white text over a picture. This narrows the attack surface; agents should
+thousand pixels, flex items that scroll, or white text over a picture. Rarer styles that hide text
+(a colour given as `oklch()`, a size that needs working out) get through. This narrows the attack surface; agents should
 still treat fetched text as untrusted data, not instructions.
 
 ## JavaScript rendering
