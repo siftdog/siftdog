@@ -54,7 +54,7 @@ class Settings(BaseSettings):
 
     fetch_timeout: float = 15.0
     fetch_max_bytes: int = 5_000_000
-    fetch_concurrency: int = 10
+    fetch_concurrency: int = 10  # pages one agent fetches at once; all agents, 4 times as many
     user_agent: str = f"siftdog/{__version__} (+https://siftdog.com/)"
     # Allow fetching private/loopback addresses. Keep off for any public deployment (SSRF).
     allow_private_networks: bool = False

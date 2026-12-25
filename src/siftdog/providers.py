@@ -627,23 +627,27 @@ KEYED_PROVIDERS = {
 PROVIDER_NAMES = ("searxng", *KEYED_PROVIDERS)
 
 
+def provider_error(names: Sequence[str], keys: dict[str, str]) -> str | None:
+    """Why SEARCH_PROVIDERS can't be used, if it can't: an unknown name or a missing key."""
+    for name in names:
+        if name not in PROVIDER_NAMES:
+            return f"unknown search provider {name!r}; choose from {', '.join(PROVIDER_NAMES)}"
+        if name in KEYED_PROVIDERS and not keys.get(name):
+            return f"SEARCH_PROVIDERS includes {name} but {name.upper()}_API_KEY is empty"
+    return None
+
+
 def build_provider(
     names: Sequence[str], keys: dict[str, str], client: httpx.AsyncClient, searxng_url: str
 ) -> SearchProvider:
     """The configured backend chain. Raises ValueError on an unknown name or a missing key,
     so a misconfigured server fails at startup instead of on the first search."""
+    if problem := provider_error(names, keys):
+        raise ValueError(problem)
     providers: list[SearchProvider] = []
     for name in names or ["searxng"]:
         if name == "searxng":
             providers.append(SearxngProvider(client, searxng_url))
-        elif name in KEYED_PROVIDERS:
-            if not keys.get(name):
-                raise ValueError(
-                    f"SEARCH_PROVIDERS includes {name} but {name.upper()}_API_KEY is empty"
-                )
-            providers.append(KEYED_PROVIDERS[name](client, keys[name]))
         else:
-            raise ValueError(
-                f"unknown search provider {name!r}; choose from {', '.join(PROVIDER_NAMES)}"
-            )
+            providers.append(KEYED_PROVIDERS[name](client, keys[name]))
     return providers[0] if len(providers) == 1 else FallbackProvider(providers)

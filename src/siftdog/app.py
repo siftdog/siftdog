@@ -17,7 +17,7 @@ from . import __version__
 from .answer import AnswerGenerator
 from .audit import AuditLog
 from .config import Settings, get_settings
-from .fetch import Fetcher, public_only_transport
+from .fetch import MAX_CONNECTIONS, Fetcher, fetch_slots, public_only_transport
 from .mcp_server import build_mcp, transport_security
 from .metering import Meter
 from .models import (
@@ -34,7 +34,7 @@ from .models import (
 from .operations import OperationError, run_crawl, run_extract, run_map, run_search
 from .policy import Policy, PolicySet, Refusal
 from .providers import build_provider
-from .render import Renderer, check_browser
+from .render import PARALLEL_PER_PAGE, Renderer, check_browser
 from .search import SearchService
 from .search_check import check_search
 
@@ -62,6 +62,14 @@ async def running(coro: Coroutine[Any, Any, None]) -> AsyncIterator[None]:
             await task
 
 
+def fetch_connections(settings: Settings) -> int:
+    """Connections for the clients that fetch pages: one for every fetch that can be under way. A
+    fetch short of one would wait with its slot held and its FETCH_TIMEOUT running, so agents
+    reading slow sites could time out the others' pages."""
+    rendering = settings.render_concurrency * PARALLEL_PER_PAGE if settings.browser_url else 0
+    return max(MAX_CONNECTIONS, fetch_slots(settings) + rendering)
+
+
 @asynccontextmanager
 async def service_context(settings: Settings) -> AsyncIterator[SearchService]:
     """The production SearchService, with its HTTP clients open for the context's lifetime.
@@ -71,19 +79,24 @@ async def service_context(settings: Settings) -> AsyncIterator[SearchService]:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     # User-supplied URLs get their own client whose transport refuses non-public
     # addresses at connect time; SearXNG is often on a private network, so it can't share.
-    fetch_transport = None if settings.allow_private_networks else public_only_transport()
+    connections = fetch_connections(settings)
+    fetch_transport = None
+    if not settings.allow_private_networks:
+        fetch_transport = public_only_transport(max_connections=connections)
+    # Used when there is no transport of our own; as httpx's defaults otherwise.
+    limits = httpx.Limits(max_connections=connections, max_keepalive_connections=20)
     # Search APIs and SearXNG share one client: they're operator-configured endpoints, not
     # caller-supplied URLs, so they don't go through the public-only fetch transport.
     async with (
         httpx.AsyncClient() as client,
-        httpx.AsyncClient(transport=fetch_transport) as fetch_client,
+        httpx.AsyncClient(transport=fetch_transport, limits=limits) as fetch_client,
         contextlib.AsyncExitStack() as stack,
     ):
         public_client = None
         if settings.allow_private_networks and settings.browser_url:
             # A public page's scripts still get public addresses only (see render.py).
             public_client = await stack.enter_async_context(
-                httpx.AsyncClient(transport=public_only_transport())
+                httpx.AsyncClient(transport=public_only_transport(max_connections=connections))
             )
         fetcher = Fetcher(fetch_client, settings, public_client)
         # The browser fetches nothing itself: every request a page makes goes through `fetcher`.

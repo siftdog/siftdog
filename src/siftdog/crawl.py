@@ -34,6 +34,14 @@ class FilterError(ValueError):
     """A path or domain pattern that can't be used: invalid, too large, or too slow to match."""
 
 
+class StartPageError(Exception):
+    """The start page couldn't be fetched, so there is nothing to traverse. The message is why."""
+
+    def __init__(self, base_url: str, reason: str):
+        super().__init__(reason)
+        self.base_url = base_url
+
+
 def normalize_start_url(url: str) -> str:
     url = url if "://" in url else f"https://{url}"
     parts = urlsplit(url)
@@ -165,6 +173,7 @@ async def traverse(
     advanced: bool = False,
     allow: Callable[[str], bool] | None = None,
     read: Callable[[Page], Awaitable[Document]] | None = None,
+    agent: str = "",
 ) -> tuple[str, list[str], list[Document]]:
     """Breadth-first crawl from req.url up to max_depth link hops, following at most
     max_breadth new links per page. Filters apply to discovered links; the start URL is
@@ -177,8 +186,9 @@ async def traverse(
     renders pages that need it (operations.read_page).
 
     A link can redirect anywhere, so a page is kept only if the filters allow the URL it ended
-    up at too, and only once however many links led to it. Raises FilterError for patterns that
-    can't be used."""
+    up at too, and only once however many links led to it. `agent` is the caller's name, for
+    Fetcher. Raises FilterError for patterns that can't be used, and StartPageError when the
+    start page can't be fetched; other pages that fail are left out."""
     base_url = normalize_start_url(req.url)
     url_filter = await _UrlFilter.build(
         req, (urlsplit(base_url).hostname or "").removeprefix("www.")
@@ -198,11 +208,13 @@ async def traverse(
             break
         batch = frontier[: req.limit - len(docs)]
         fetched = await asyncio.gather(
-            *(_fetch_doc(fetcher, u, fmt, advanced, allow, read) for u in batch)
+            *(_fetch_doc(fetcher, u, fmt, advanced, allow, read, agent) for u in batch)
         )
+        if depth == 0 and isinstance(fetched[0], FetchError):
+            raise StartPageError(base_url, str(fetched[0]))
         next_frontier: list[str] = []
         for doc in fetched:
-            if doc is None or doc.url in fetched_urls:
+            if isinstance(doc, FetchError) or doc.url in fetched_urls:
                 continue  # failed, or redirected to a page already kept
             seen.add(doc.url)  # final URL after redirects
             if depth > 0 and not await url_filter.allowed([doc.url]):
@@ -227,11 +239,12 @@ async def _fetch_doc(
     advanced: bool,
     allow: Callable[[str], bool] | None,
     read: Callable[[Page], Awaitable[Document]] | None,
-) -> Document | None:
+    agent: str,
+) -> Document | FetchError:
     try:
-        page = await fetcher.fetch(url, allow=allow)
-    except FetchError:
-        return None
+        page = await fetcher.fetch(url, allow=allow, agent=agent)
+    except FetchError as e:
+        return e
     if read is not None:
         return await read(page)
     return await asyncio.to_thread(

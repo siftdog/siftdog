@@ -737,6 +737,50 @@ def test_startup_message_says_how_pages_are_rendered(url, said):
     assert said in cli.describe_rendering(Settings(_env_file=None, browser_url=url))
 
 
+async def test_playwright_that_cant_start_leaves_pages_to_their_html(monkeypatch, caplog):
+    # Its helper process needs a system library (libatomic1) that isn't everywhere.
+    playwright_api = pytest.importorskip("playwright.async_api")
+
+    class Broken:
+        async def start(self):
+            raise Exception("Connection closed while reading from the driver")
+
+    monkeypatch.setattr(playwright_api, "async_playwright", Broken)
+    s = Settings(_env_file=None, allow_private_networks=True, browser_url="http://127.0.0.1:9")
+    fetcher = Fetcher(httpx.AsyncClient(transport=mock_transport()), s)
+    async with Renderer.open(s, fetcher) as renderer:  # the server starts
+        await render_module.check_browser(renderer)
+        assert "can't start Playwright: Connection closed" in caplog.text
+        assert "Loading" in await extract(make_service(renderer), APP)
+
+
+@pytest.mark.parametrize("asked_again", [True, False])
+async def test_a_playwright_start_a_page_gave_up_on_is_used_or_stopped(monkeypatch, asked_again):
+    playwright_api = pytest.importorskip("playwright.async_api")
+    go, started, stopped = asyncio.Event(), [], []
+
+    class Slow:
+        async def start(self):
+            started.append(self)
+            await go.wait()
+            return self
+
+        async def stop(self):
+            stopped.append(self)
+
+    monkeypatch.setattr(playwright_api, "async_playwright", Slow)
+    s = Settings(_env_file=None, browser_url="http://127.0.0.1:9")
+    async with Renderer.open(s, None) as renderer:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await renderer._start_playwright()
+        go.set()
+        if asked_again:
+            await renderer._start_playwright()
+            assert renderer._playwright is started[0]
+    assert len(started) == 1 and stopped == started
+
+
 async def test_browser_urls_login_goes_in_a_header_and_never_in_the_log():
     url = "http://user:p%40ss@127.0.0.1:9222"
     endpoint, headers = await _endpoint(url)

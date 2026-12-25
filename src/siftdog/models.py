@@ -109,10 +109,14 @@ class CrawlRequest(MapRequest):
 class MapResponse(BaseModel):
     base_url: str
     results: list[str]
+    # Siftdog's own field, not Tavily's: the start page and why it couldn't be read, when that
+    # left nothing to return.
+    failed_results: list[FailedResult] = Field(default_factory=list)
     response_time: float
 
 
 class CrawlResponse(BaseModel):
     base_url: str
     results: list[ExtractResult]
+    failed_results: list[FailedResult] = Field(default_factory=list)  # as in MapResponse
     response_time: float

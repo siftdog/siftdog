@@ -232,10 +232,13 @@ class Renderer:
     Playwright's helper process, which talks to it. Made by
     `Renderer.open`, which needs Playwright (`pip install 'siftdog[browser]'`)."""
 
-    def __init__(self, settings: Settings, fetcher: Fetcher, playwright: "Playwright"):
+    def __init__(
+        self, settings: Settings, fetcher: Fetcher, playwright: "Playwright | None" = None
+    ):
         self._settings = settings
         self._fetcher = fetcher
-        self._playwright = playwright
+        self._playwright = playwright  # None: started with the first connection
+        self._starting: asyncio.Task[Playwright] | None = None  # a start under way
         self._browser: Browser | None = None
         self._lock = asyncio.Lock()
         self._slots = asyncio.Semaphore(settings.render_concurrency)
@@ -243,14 +246,19 @@ class Renderer:
     @classmethod
     @asynccontextmanager
     async def open(cls, settings: Settings, fetcher: Fetcher) -> AsyncIterator["Renderer"]:
-        from playwright.async_api import async_playwright
+        import playwright.async_api  # noqa: F401  (fail now if it isn't installed)
 
-        renderer = cls(settings, fetcher, await async_playwright().start())
+        renderer = cls(settings, fetcher)
         try:
             yield renderer
         finally:
             await renderer.close()
-            await renderer._playwright.stop()
+            if renderer._starting is not None:  # given up on by the page that wanted it
+                with suppress(Exception):
+                    async with asyncio.timeout(CLOSE_TIMEOUT):
+                        renderer._playwright = await renderer._starting
+            if renderer._playwright is not None:
+                await renderer._playwright.stop()
 
     async def close(self) -> None:
         from playwright.async_api import Error
@@ -362,24 +370,39 @@ class Renderer:
             endpoint, headers=headers, timeout=CONNECT_TIMEOUT * 1000
         )
 
-    async def _restart_playwright(self) -> None:
+    async def _start_playwright(self) -> None:
+        """Start Playwright's helper process, in place of the last one if there was one. Where it
+        can't run (a system library it needs is missing), pages are read from their HTML."""
         from playwright.async_api import Error, async_playwright
 
-        old, self._playwright = self._playwright, await async_playwright().start()
-        with suppress(Error, OSError):
-            await old.stop()
+        old, self._playwright = self._playwright, None
+        if old is not None:
+            with suppress(Error, OSError):
+                await old.stop()
+        # A page that runs out of time stops waiting, but the start goes on, for the next page:
+        # cancelled partway, it would leave a process that nothing stops.
+        if self._starting is None:
+            self._starting = asyncio.create_task(async_playwright().start())
+        try:
+            self._playwright = await asyncio.shield(self._starting)
+        except Exception as e:  # Playwright raises plain Exception when its process exits
+            self._starting = None
+            raise RenderError(f"can't start Playwright: {_first_line(e)}") from None
+        self._starting = None
 
     async def _connect(self) -> "Browser":
         from playwright.async_api import Error
 
         url = self._settings.browser_url
         try:
+            if self._playwright is None:
+                await self._start_playwright()
             try:
                 browser = await self._open_browser()
             except Error as e:
                 if not _gone(e):
                     raise
-                await self._restart_playwright()  # its helper process has died
+                await self._start_playwright()  # its helper process has died
                 browser = await self._open_browser()
         except (Error, OSError, httpx.HTTPError, httpx.InvalidURL, ValueError) as e:
             if url == LAUNCH and "sandbox" in str(e).lower():
