@@ -145,6 +145,10 @@ def test_a_cover_over_the_whole_page_is_kept():
             ".row{visibility:hidden} .row .x{visibility:visible}",
             '<div class="row"><p class="x">{}</p></div>',
         ),
+        (
+            ".row{color:#fff;background:#fff} .x{background:#000}",
+            '<div class="row"><p class="x">{}</p></div>',
+        ),
         (".x{width:1px;height:1px;overflow:hidden}", '<p><span class="x">{}</span></p>'),
     ],
 )

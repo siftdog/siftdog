@@ -68,6 +68,7 @@ _MOVED = {
 _COLOURS = re.compile(r"color|background(?:-color|-image|-clip)?|-webkit-text-fill-color")
 # What an element takes from the one around it, and can set back for itself.
 _INHERITED = {"visibility", "font", "font-size", "color", "-webkit-text-fill-color", "text-indent"}
+_SETS_BACK = _INHERITED | {"background", "background-color", "background-image"}
 _AS_AROUND_IT = re.compile(r"(?:inherit|unset|[\d.]+(?:em|%))(?:\s*!important)?", re.I)
 # What does nothing to an element that is part of a line of text.
 _INLINE = set(
@@ -723,7 +724,7 @@ class _Sheet:
             back = {
                 name: value
                 for name, value in self.values(inner).items()
-                if name in _INHERITED and not _AS_AROUND_IT.fullmatch(value)
+                if name in _SETS_BACK and not _AS_AROUND_IT.fullmatch(value)
             }
             if back and not self.hides_text(values | back, el.tag):
                 shown.add(inner)
