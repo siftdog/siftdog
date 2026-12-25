@@ -729,7 +729,8 @@ removes it before page text reaches the caller, for search (`advanced` and raw c
   its own background. Popovers are dropped too.
 - **The page's own `<style>` elements count as well**, so text hidden by a class or an id goes the
   same way. It's kept where the page has a rule that shows it in another state or on another screen
-  (tabs, menus, `@media`), where it fades in, and where it is most of the page's text.
+  (tabs, menus, `@media`), where it's hidden only in a state it may leave (`:not(.active)`,
+  `[x-cloak]`), where it fades or slides in, and where it is most of the page's text.
 - **Pages are decoded as browsers decode them**, so the markup checked is the markup a reader
   sees: only charset names browsers know count (a page can't name UTF-7 to turn text into
   tags), read from where browsers read them. Pages in ISO-2022-JP, or in a charset browsers
