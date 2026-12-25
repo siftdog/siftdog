@@ -223,9 +223,14 @@ _EMBEDS_IPV4 = (
 _LOCAL_NAT64 = ipaddress.ip_network("64:ff9b:1::/48")
 
 
+# Azure's WireServer, on every Azure VM: a public address by number, answered by the VM's own host
+# with the VM's settings and certificates. Other clouds' are private or link-local addresses.
+_CLOUD_HOSTS = {ipaddress.ip_address("168.63.129.16")}
+
+
 def _is_global_host(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     # Python counts multicast addresses as global, but they are never one host on the internet.
-    return addr.is_global and not addr.is_multicast
+    return addr.is_global and not addr.is_multicast and addr not in _CLOUD_HOSTS
 
 
 def _is_public(ip: str) -> bool:
