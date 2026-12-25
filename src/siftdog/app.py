@@ -11,7 +11,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.responses import JSONResponse
 from starlette.routing import Route
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from . import __version__
 from .answer import AnswerGenerator
@@ -119,6 +119,47 @@ async def service_context(settings: Settings) -> AsyncIterator[SearchService]:
         )
 
 
+MAX_BODY = 1_000_000  # bytes. The largest /extract, 20 URLs of 16,384 characters, is a third of it.
+
+
+class LimitBody:
+    """ASGI wrapper that reads a request's body, up to MAX_BODY, before anything else sees the
+    request. FastAPI and the MCP SDK read all of it into memory, FastAPI before the API key is
+    checked, so a caller without a key could fill the server's."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] in ("GET", "HEAD", "OPTIONS"):
+            await self.app(scope, receive, send)
+            return
+        declared = dict(scope["headers"]).get(b"content-length", b"")
+        size = int(declared) if declared.isdigit() and len(declared) < 20 else 0
+        body = bytearray()
+        more = size <= MAX_BODY
+        while more:
+            message = await receive()
+            if message["type"] != "http.request":  # the client hung up partway
+                return
+            body += message.get("body", b"")
+            size = len(body)
+            more = message.get("more_body", False) and size <= MAX_BODY
+        if size > MAX_BODY:
+            error = {"error": f"the request is over {MAX_BODY:,} bytes"}
+            response = JSONResponse({"detail": error}, 413, headers={"Connection": "close"})
+            await response(scope, receive, send)
+            return
+        whole: Message | None = {"type": "http.request", "body": bytes(body), "more_body": False}
+
+        async def replay() -> Message:
+            nonlocal whole
+            message, whole = whole, None
+            return message if message is not None else await receive()
+
+        await self.app(scope, replay, send)
+
+
 POLICY_STATE = "siftdog_policy"
 
 
@@ -216,6 +257,7 @@ def create_app(
             yield
 
     app = FastAPI(title="siftdog", version=__version__, lifespan=lifespan)
+    app.add_middleware(LimitBody)
 
     def current_audit() -> AuditLog | None:
         service = getattr(app.state, "service", None)
