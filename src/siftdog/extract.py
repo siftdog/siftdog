@@ -1,6 +1,7 @@
 """Turn fetched HTML into clean markdown/text, plus the images and links on the page."""
 
 import warnings
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from urllib.parse import urldefrag, urljoin
 
@@ -17,6 +18,13 @@ from .fetch import Page
 from .leaks import redact
 from .sanitize import Report, count_suspicious, parse_html, strip_hidden_html, strip_invisible
 
+# Of each kind, from one page: /crawl and /map check every link against the key's rules, and a page
+# can hold hundreds of thousands.
+MAX_LINKS = 10_000
+MAX_LINK = 8_000  # characters; browsers and servers rarely take more
+# Of one kind's, together: a long <base> is repeated in every relative link of a small page.
+MAX_LINK_TEXT = 1_000_000
+
 
 @dataclass
 class Document:
@@ -27,6 +35,9 @@ class Document:
     images: list[str] = field(default_factory=list)
     links: list[str] = field(default_factory=list)
     sanitized: dict[str, int] = field(default_factory=dict)  # what sanitizing found, if anything
+    # The passages closest to a search's query, and how close, when asked for (see extractor.py).
+    passages: list[str] = field(default_factory=list)
+    relevance: float = 0.0
 
     def note_sanitized(self) -> None:
         """Put what sanitizing found in the audit record (`extract` does, unless told not to)."""
@@ -118,8 +129,17 @@ def _images_and_links(url: str, html: str) -> tuple[list[str], list[str]]:
         for href in tree.xpath("//a/@href", smart_strings=False)
         if href and not href.startswith(("mailto:", "javascript:", "tel:", "#"))
     )
-    links = [u for u in links if u and u.startswith(("http://", "https://"))]
-    return [u for u in images if u], links
+    return _limited(images), _limited(u for u in links if u.startswith(("http://", "https://")))
+
+
+def _limited(urls: Iterable[str]) -> list[str]:
+    kept, left = [], MAX_LINK_TEXT
+    for url in urls:
+        left -= len(url)
+        if left < 0 or len(kept) == MAX_LINKS:
+            break
+        kept.append(url)
+    return kept
 
 
 def _join(base: str, ref: str, *, fragment: bool = True) -> str | None:
@@ -132,5 +152,5 @@ def _join(base: str, ref: str, *, fragment: bool = True) -> str | None:
         return None
 
 
-def _unique(items) -> list[str]:
-    return list(dict.fromkeys(items))
+def _unique(urls: Iterable[str | None]) -> list[str]:
+    return list(dict.fromkeys(u for u in urls if u and len(u) <= MAX_LINK))

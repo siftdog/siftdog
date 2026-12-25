@@ -27,8 +27,8 @@ account. [STEWARDSHIP.md](../STEWARDSHIP.md) promises it stays that way.
 
 **Is data encrypted in transit?** Siftdog calls search providers and Anthropic over HTTPS, and
 opens websites with the scheme of the URL given. SearXNG is called over HTTP inside the Compose
-network. Siftdog itself serves plain HTTP: put a TLS proxy in front when agents reach it over a
-network.
+network. Siftdog itself serves plain HTTP, and the Compose files open it to its own machine only: put
+a TLS proxy in front when agents reach it over a network.
 
 **Is data encrypted at rest?** Not by Siftdog. Use disk encryption.
 

@@ -101,6 +101,11 @@ Search API keys and other settings go in a `.env` file next to `compose.yml`;
 [`.env.example`](.env.example) lists every setting. OpenAPI docs are served at
 http://localhost:8000/docs.
 
+Port 8000 is open to this machine only. For agents on other machines, put a TLS proxy in front, or
+set `SIFTDOG_ADDRESS=0.0.0.0` in `.env` on a network you trust: Siftdog itself speaks plain HTTP. For
+MCP, also list the name they use in `MCP_ALLOWED_HOSTS`, with `:*` as well if it comes with a port:
+`MCP_ALLOWED_HOSTS=search.example.com,search.example.com:*`.
+
 From a clone of this repository, `docker compose up` runs the same services with the policy in
 [`docker/policy.toml`](docker/policy.toml) (apply edits with `docker compose restart api`), and
 `docker compose up --build` builds the image from the checkout.
@@ -108,9 +113,13 @@ From a clone of this repository, `docker compose up` runs the same services with
 ### Docker image only
 
 ```bash
-docker run -d --name siftdog -p 8000:8000 -v siftdog-data:/data ghcr.io/siftdog/siftdog
+docker run -d --name siftdog -p 127.0.0.1:8000:8000 -v siftdog-data:/data ghcr.io/siftdog/siftdog
 docker exec siftdog siftdog keys create my-agent     # prints the agent's key, once
 ```
+
+Only this machine can reach it there (with Docker Engine 28 or later: before, others on its network
+could too). For agents on other machines, put a TLS proxy in front;
+`-p 8000:8000` would open it to the network over plain HTTP.
 
 The volume keeps the keys' hashes and the audit log's signing key for the next container. If you
 mount a folder instead, make it writable for user ID 10001, which the server runs as. The same goes
@@ -699,17 +708,17 @@ removes it before page text reaches the caller, for search (`advanced` and raw c
 `/extract`, `/crawl` and the MCP tools. On by default; `SANITIZE_CONTENT=false` turns it off.
 
 - **Hidden elements** are dropped before extraction: the `hidden` attribute,
-  `aria-hidden="true"`, `<template>`, and inline styles that keep text from being seen:
+  `aria-hidden="true"`, `<template>`, and the common inline styles that keep text from being seen:
   `display:none`, `visibility:hidden`, next to no opacity, font size or box size, clipping or
   scaling to nothing, positions far off the page, and text that is transparent or in the colour of
-  its own background.
+  its own background. Popovers are dropped too.
 - **Pages are decoded as browsers decode them**, so the markup checked is the markup a reader
   sees: only charset names browsers know count (a page can't name UTF-7 to turn text into
   tags), read from where browsers read them. Pages in ISO-2022-JP, or in a charset browsers
   show as blank (`iso-2022-kr`, `hz-gb-2312`, ...), fail with `unsupported charset`.
 - **Invisible characters** are deleted from page text, titles and search snippets:
-  zero-width characters, bidi controls, and Unicode tag characters that can spell out text
-  invisibly.
+  zero-width characters, bidi controls, blank fillers, and the Unicode tag characters and
+  variation selectors that can spell out text invisibly.
 - **Instruction-like phrases** in visible text ("ignore previous instructions", fake
   `<system>` tags, ...) are counted but never removed, since pages about prompt injection
   contain them legitimately.
@@ -722,11 +731,13 @@ sites (menus, dialogs); `suspicious_phrases` is the signal worth alerting on.
 in 25 ways: 23 of them never got it through, and the two that use a stylesheet mostly did (139 of
 150).
 
-Limits: styles from stylesheets (`class="hidden"`), text coloured like the background of another
+Limits: styles from stylesheets (`class="hidden"`), article text that a nearly empty page keeps in
+its structured data, text coloured like the background of another
 element and content a page's scripts change aren't detected, and neither is an instruction in
 plain sight. Scripts' changes are seen on pages that are [rendered](#javascript-rendering), which
 are checked as their scripts leave them. Text is kept where a style is also how pages show things: boxes a carousel has moved a few
-thousand pixels, or white text over a picture. This narrows the attack surface; agents should
+thousand pixels, flex items that scroll, or white text over a picture. Rarer styles that hide text
+(a colour given as `oklch()`, a size that needs working out) get through. This narrows the attack surface; agents should
 still treat fetched text as untrusted data, not instructions.
 
 ## JavaScript rendering
@@ -805,11 +816,16 @@ Environment variables (see `.env.example`): `KEY_STORE`, `API_KEYS`, `ALLOW_NO_A
 `SEARCH_PROVIDERS`, `SEARXNG_URL`, `BRAVE_API_KEY`, `EXA_API_KEY`, `MOJEEK_API_KEY`,
 `PARALLEL_API_KEY`, `TAVILY_API_KEY`, `SANITIZE_CONTENT`, `ANSWER_ENABLED`,
 `ANSWER_MODEL`, `ANSWER_EFFORT`, `FETCH_TIMEOUT`, `FETCH_CONCURRENCY`, `FETCH_MAX_BYTES`,
-`ALLOW_PRIVATE_NETWORKS`, `CRAWL_MAX_LIMIT`, `BROWSER_URL`, `RENDER_TIMEOUT`,
+`EXTRACT_TIMEOUT`, `ALLOW_PRIVATE_NETWORKS`, `CRAWL_MAX_LIMIT`, `BROWSER_URL`, `RENDER_TIMEOUT`,
 `RENDER_CONCURRENCY`, `RENDER_MAX_REQUESTS`, `RENDER_BUDGET`, `MCP_ALLOWED_HOSTS`, `MCP_STATELESS`.
 
 `FETCH_CONCURRENCY` (10) is how many pages one agent fetches at once, so an agent reading slow sites
 holds up itself rather than the others. All agents together fetch at most four times as many.
+
+`EXTRACT_TIMEOUT` (30) is how many seconds turning one page into text may take. Pages are read in
+separate processes (up to four, of up to 2 GB each on Linux), so one that takes too long or too much memory
+fails by itself, and the server carries on. Megabytes of plain text can take that long too: raise it to read
+such pages.
 
 `MCP_ALLOWED_HOSTS` lists the hostnames the `/mcp` endpoint answers besides `localhost`, for
 example `search.example.com,search.example.com:*`. Requests addressed to any other host get

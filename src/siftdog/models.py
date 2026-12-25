@@ -1,9 +1,9 @@
 """Request/response schemas. Field names and shapes mirror the Tavily API so existing
 Tavily clients (tavily-python, LangChain's TavilySearch, etc.) work by changing the base URL."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, FailFast, Field
 
 Topic = Literal["general", "news"]
 TimeRange = Literal["day", "week", "month", "year", "d", "w", "m", "y"]
@@ -12,6 +12,14 @@ Format = Literal["markdown", "text"]
 # Siftdog's own field, not Tavily's: run the page's JavaScript in a browser, if the server has
 # one (BROWSER_URL). "auto" does it for pages whose HTML has little text and has scripts.
 RenderJs = bool | Literal["auto"]
+
+
+# Bodies are checked before the key is, and by default each bad item of a list gets an error of its
+# own: 1 MB of them took the server seconds. FailFast stops at the first.
+Texts = Annotated[list[str], FailFast(), Field(max_length=10_000)]
+# Where a page's text came from in the end, when its address led elsewhere: for the MCP tools, which
+# show it. Not part of the REST answer, whose fields are Tavily's.
+ReadFrom = Annotated[str | None, Field(exclude=True)]
 
 
 class ApiRequest(BaseModel):
@@ -34,8 +42,8 @@ class SearchRequest(ApiRequest):
     include_raw_content: bool | Format = False
     include_images: bool = False
     include_image_descriptions: bool = False  # accepted for compatibility; not implemented
-    include_domains: list[str] = Field(default_factory=list)
-    exclude_domains: list[str] = Field(default_factory=list)
+    include_domains: Texts = Field(default_factory=list)
+    exclude_domains: Texts = Field(default_factory=list)
 
 
 class SearchResult(BaseModel):
@@ -45,6 +53,7 @@ class SearchResult(BaseModel):
     score: float
     raw_content: str | None = None
     published_date: str | None = None
+    read_from: ReadFrom = None
 
 
 class SearchResponse(BaseModel):
@@ -59,7 +68,7 @@ class SearchResponse(BaseModel):
 
 
 class ExtractRequest(ApiRequest):
-    urls: str | list[str]
+    urls: str | Texts
     extract_depth: Depth = "basic"
     include_images: bool = False
     format: Format = "markdown"
@@ -70,6 +79,7 @@ class ExtractResult(BaseModel):
     url: str
     raw_content: str
     images: list[str] = Field(default_factory=list)
+    read_from: ReadFrom = None
 
 
 class FailedResult(BaseModel):
@@ -92,10 +102,10 @@ class MapRequest(ApiRequest):
     max_breadth: int = Field(default=20, ge=1, le=500)
     limit: int = Field(default=50, ge=1)
     instructions: str | None = None  # accepted for compatibility; not implemented
-    select_paths: list[str] = Field(default_factory=list)
-    select_domains: list[str] = Field(default_factory=list)
-    exclude_paths: list[str] = Field(default_factory=list)
-    exclude_domains: list[str] = Field(default_factory=list)
+    select_paths: Texts = Field(default_factory=list)
+    select_domains: Texts = Field(default_factory=list)
+    exclude_paths: Texts = Field(default_factory=list)
+    exclude_domains: Texts = Field(default_factory=list)
     allow_external: bool = False
 
 

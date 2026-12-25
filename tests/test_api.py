@@ -1,6 +1,11 @@
+import asyncio
+import json
+
 import pytest
 from conftest import FakeAnswerer
 
+from siftdog import app as app_module
+from siftdog.app import MAX_BODY, LimitBody
 from siftdog.policy import request_domain
 from siftdog.search import domain_matches
 
@@ -179,3 +184,91 @@ def test_crawl_bad_regex_is_400(make_client):
             "/crawl", json={"url": "https://docs.example.com/", "select_paths": ["("]}
         )
     assert resp.status_code == 400
+
+
+@pytest.mark.parametrize("path", ["/search", "/extract", "/crawl", "/map", "/mcp"])
+@pytest.mark.parametrize("declared", [True, False])
+def test_a_request_too_large_is_refused_without_a_key(make_client, path, declared):
+    whole = b"a" * (MAX_BODY + 1)
+    content = whole if declared else iter([whole[:MAX_BODY], whole[MAX_BODY:]])
+    with make_client(["secret-key"]) as client:
+        resp = client.post(path, content=content, headers={"Content-Type": "application/json"})
+    assert resp.status_code == 413
+    assert resp.json() == {"detail": {"error": "the request is over 1,000,000 bytes"}}
+
+
+async def test_a_large_body_is_not_read_to_its_end():
+    read, sent = 0, []
+
+    async def receive():
+        nonlocal read
+        read += 100_000
+        return {"type": "http.request", "body": b"a" * 100_000, "more_body": True}
+
+    async def send(message):
+        sent.append(message)
+
+    async def app(scope, receive, send):
+        raise AssertionError("the request got through")
+
+    scope = {"type": "http", "method": "POST", "path": "/search", "headers": []}
+    await LimitBody(app)(scope, receive, send)
+    assert sent[0]["status"] == 413 and read <= MAX_BODY + 100_000
+    read = 0
+    scope["headers"] = [(b"content-length", b"300000000")]
+    await LimitBody(app)(scope, receive, send)
+    assert sent[2]["status"] == 413 and read == 0
+
+
+def test_the_largest_extract_request_fits(make_client):
+    urls = [f"https://docs.example.com/{i}?".ljust(16_384, "a") for i in range(20)]
+    with make_client(["secret-key"]) as client:
+        resp = client.post("/extract", json={"urls": urls, "api_key": "secret-key"})
+    assert resp.status_code == 200 and len(resp.json()["failed_results"]) == 20
+
+
+async def test_a_body_that_never_ends_is_given_up_on(monkeypatch):
+    monkeypatch.setattr(app_module, "BODY_TIMEOUT", 0.05)
+    sent = []
+
+    async def receive():
+        await asyncio.sleep(0.02)
+        return {"type": "http.request", "body": b"a", "more_body": True}
+
+    async def send(message):
+        sent.append(message)
+
+    async def app(scope, receive, send):
+        raise AssertionError("the request got through")
+
+    scope = {"type": "http", "method": "POST", "path": "/search", "headers": []}
+    await LimitBody(app)(scope, receive, send)
+    assert sent[0]["status"] == 408
+
+
+@pytest.mark.parametrize(
+    ("path", "field"),
+    [
+        ("/search", "include_domains"),
+        ("/search", "exclude_domains"),
+        ("/extract", "urls"),
+        ("/crawl", "select_paths"),
+        ("/map", "exclude_domains"),
+    ],
+)
+def test_a_long_list_of_mistakes_gets_a_short_answer(make_client, path, field):
+    """Bodies are checked before the key is. An error for each of these items took seconds."""
+    for item in (0, "a"):
+        body = json.dumps({"query": "q", "url": "https://a.example/", field: [item] * 150_000})
+        with make_client(["secret-key"]) as client:
+            resp = client.post(path, content=body, headers={"Content-Type": "application/json"})
+        assert resp.status_code == 422 and len(resp.content) < 2_000
+        assert resp.json()["detail"][0]["loc"][:2] == ["body", field]
+
+
+def test_where_a_page_was_read_is_not_in_the_answer(make_client):
+    with make_client() as client:
+        got = client.post("/extract", json={"urls": "https://docs.example.com/install"}).json()
+        found = client.post("/search", json={"query": "q", "search_depth": "advanced"}).json()
+    assert set(got["results"][0]) == {"url", "raw_content", "images"}
+    assert "read_from" not in found["results"][0]

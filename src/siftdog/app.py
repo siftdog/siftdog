@@ -8,15 +8,17 @@ from urllib.parse import parse_qs
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.responses import JSONResponse
 from starlette.routing import Route
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from . import __version__
 from .answer import AnswerGenerator
 from .audit import AuditLog
 from .config import Settings, get_settings
+from .extractor import Extractor
 from .fetch import MAX_CONNECTIONS, Fetcher, fetch_slots, public_only_transport
 from .mcp_server import build_mcp, transport_security
 from .metering import Meter
@@ -103,6 +105,9 @@ async def service_context(settings: Settings) -> AsyncIterator[SearchService]:
         renderer = None
         if settings.browser_url:
             renderer = await stack.enter_async_context(Renderer.open(settings, fetcher))
+        extractor = Extractor(settings.extract_timeout)
+        stack.callback(extractor.close)
+        extractor.warm_up()
         yield SearchService(
             provider=build_provider(
                 settings.search_providers, settings.provider_keys(), client, settings.searxng_url
@@ -111,7 +116,56 @@ async def service_context(settings: Settings) -> AsyncIterator[SearchService]:
             answerer=AnswerGenerator(settings) if settings.answer_enabled else None,
             audit=AuditLog.from_settings(settings),
             renderer=renderer,
+            extractor=extractor,
         )
+
+
+MAX_BODY = 1_000_000  # bytes. 20 URLs of 16,384 characters, all /extract takes, are a third of it.
+BODY_TIMEOUT = 30.0  # seconds for all of it to arrive
+MAX_ERRORS = 5  # that a 422 lists
+
+
+class LimitBody:
+    """ASGI wrapper that reads a request's body, up to MAX_BODY, before anything else sees the
+    request. FastAPI and the MCP SDK read all of it into memory, FastAPI before the API key is
+    checked, so a caller without a key could fill the server's."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] in ("GET", "HEAD", "OPTIONS"):
+            await self.app(scope, receive, send)
+            return
+        declared = dict(scope["headers"]).get(b"content-length", b"")
+        size = int(declared) if declared.isdigit() and len(declared) < 20 else 0
+        body = bytearray()
+        more = size <= MAX_BODY
+        status, error = 413, f"the request is over {MAX_BODY:,} bytes"
+        try:
+            async with asyncio.timeout(BODY_TIMEOUT):
+                while more:
+                    message = await receive()
+                    if message["type"] != "http.request":  # the client hung up partway
+                        return
+                    body += message.get("body", b"")
+                    size = len(body)
+                    more = message.get("more_body", False) and size <= MAX_BODY
+        except TimeoutError:
+            status, error = 408, f"the request took over {BODY_TIMEOUT:g}s to arrive"
+        if more or size > MAX_BODY:
+            headers = {"Connection": "close"}
+            response = JSONResponse({"detail": {"error": error}}, status, headers=headers)
+            await response(scope, receive, send)
+            return
+        whole: Message | None = {"type": "http.request", "body": bytes(body), "more_body": False}
+
+        async def replay() -> Message:
+            nonlocal whole
+            message, whole = whole, None
+            return message if message is not None else await receive()
+
+        await self.app(scope, replay, send)
 
 
 POLICY_STATE = "siftdog_policy"
@@ -211,6 +265,15 @@ def create_app(
             yield
 
     app = FastAPI(title="siftdog", version=__version__, lifespan=lifespan)
+    app.add_middleware(LimitBody)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(request: Request, e: RequestValidationError) -> JSONResponse:
+        """As FastAPI's, but for the first few errors, and without the caller's input again."""
+        errors = [
+            {k: error[k] for k in ("type", "loc", "msg")} for error in e.errors()[:MAX_ERRORS]
+        ]
+        return JSONResponse({"detail": errors}, 422)
 
     def current_audit() -> AuditLog | None:
         service = getattr(app.state, "service", None)

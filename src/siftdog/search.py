@@ -7,15 +7,16 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from .answer import AnswerGenerator
-from .audit import AuditLog
-from .extract import Document, extract
+from .audit import AuditLog, note_fetch
+from .extract import Document
+from .extractor import ExtractError, Extracts, InThread, Patience, Ranking
 from .fetch import Fetcher, FetchError
 from .leaks import redact
 from .metering import Meter
 from .models import SearchRequest, SearchResult
 from .policy import UNRESTRICTED, Policy, RateLimiter, domain_in, host_of, request_domains
 from .providers import Hit, ProviderError, SearchProvider
-from .rank import best_chunks, bm25_scores, combine_scores
+from .rank import bm25_scores, combine_scores
 from .sanitize import clean_text
 
 if TYPE_CHECKING:
@@ -48,12 +49,16 @@ class SearchService:
         answerer: AnswerGenerator | None,
         audit: AuditLog | None = None,
         renderer: "Renderer | None" = None,
+        extractor: Extracts | None = None,
     ):
         self.provider = provider
         self.fetcher = fetcher
         self.answerer = answerer
         self.audit = audit
         self.renderer = renderer  # JavaScript rendering for /extract and /crawl (BROWSER_URL)
+        # Reads pages in processes that can be stopped (service_context gives one); without it,
+        # in this one, which a hostile page can freeze.
+        self.extractor = extractor or InThread()
         self.limiter = RateLimiter()
         self.meter: Meter | None = None
 
@@ -111,14 +116,22 @@ class SearchService:
     ) -> list[SearchResult]:
         if self.fetcher.sanitize:  # snippets come from engines/APIs and can carry hidden text
             hits = [
-                replace(h, title=clean_text(h.title), snippet=clean_text(h.snippet)) for h in hits
+                replace(
+                    h,
+                    title=clean_text(h.title),
+                    snippet=clean_text(h.snippet),
+                    published_date=clean_text(h.published_date or "") or None,
+                )
+                for h in hits
             ]
         advanced = req.search_depth == "advanced"
         raw_fmt = "text" if req.include_raw_content == "text" else "markdown"
         docs: list[Document | None] = [None] * len(hits)
         if advanced or req.include_raw_content:
+            ranking = Ranking(req.query, req.chunks_per_source) if advanced else None
+            patience = Patience()
             docs = await asyncio.gather(
-                *(self._fetch_doc(h.url, raw_fmt, advanced, policy) for h in hits)
+                *(self._fetch_doc(h.url, raw_fmt, ranking, policy, patience) for h in hits)
             )
 
         # Snippet relevance is scored across all hits at once so BM25 has corpus statistics.
@@ -127,15 +140,15 @@ class SearchService:
         if advanced:
             for i, doc in enumerate(docs):
                 if doc and doc.content:
-                    chunks, score = best_chunks(req.query, doc.content, req.chunks_per_source)
-                    contents[i] = " [...] ".join(chunks)
-                    relevance[i] = score
+                    contents[i] = " [...] ".join(doc.passages)
+                    relevance[i] = doc.relevance
 
         scores = combine_scores(relevance)
         results = [
             SearchResult(
                 title=hit.title or (doc.title if doc else ""),
                 url=hit.url,
+                read_from=doc.url if advanced and doc and doc.content else hit.url,
                 content=content,
                 score=score,
                 raw_content=(doc.content if doc else None) if req.include_raw_content else None,
@@ -146,13 +159,26 @@ class SearchService:
         return sorted(results, key=lambda r: r.score, reverse=True)
 
     async def _fetch_doc(
-        self, url: str, fmt: str, advanced: bool, policy: Policy
+        self, url: str, fmt: str, ranking: Ranking | None, policy: Policy, patience: Patience
     ) -> Document | None:
         try:
             page = await self.fetcher.fetch(url, allow=policy.allows_url, agent=policy.name)
         except FetchError as e:
             log.info("fetch failed for %s: %s", redact(url), redact(str(e)))
             return None
-        return await asyncio.to_thread(
-            extract, page, fmt=fmt, advanced=advanced, sanitize=self.fetcher.sanitize
-        )
+        try:
+            doc = await self.extractor.extract(
+                page,
+                fmt=fmt,
+                advanced=ranking is not None,
+                sanitize=self.fetcher.sanitize,
+                agent=policy.name,
+                ranking=ranking,
+                patience=patience,
+            )
+        except ExtractError as e:
+            log.info("reading failed for %s: %s", redact(page.url), e)
+            note_fetch(page.url, outcome="error", error=str(e))
+            return None
+        doc.note_sanitized()
+        return doc
