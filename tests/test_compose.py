@@ -52,6 +52,12 @@ def test_single_file_carries_the_checkouts_searxng_settings():
     assert content == (ROOT / "docker/searxng/settings.yml").read_text()
 
 
+def test_bing_news_is_not_contacted_over_http3():
+    """Bing drops HTTP/3 connections from Docker, and news with a time_range depends on it."""
+    engines = load(ROOT / "docker/searxng/settings.yml")["engines"]
+    assert {"name": "bing news", "enable_http3": False} in engines
+
+
 def test_inline_content_has_nothing_compose_would_interpolate():
     single = load(SINGLE)
     for text in (
