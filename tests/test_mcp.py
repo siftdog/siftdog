@@ -328,35 +328,71 @@ def file_service(body: str, content_type: str, s: Settings) -> SearchService:
     return SearchService(FakeProvider([]), fetcher, None)
 
 
-async def test_a_cut_page_can_be_read_to_its_end(tmp_path):
-    """Following the lines after the marks gives the whole text, and each part is in the log."""
-    body = "[" + ", ".join(str(i) for i in range(1000, 1150)) + "]"
+async def read_all(client: Client, max_chars: int, **options) -> list[tuple[int, str, str]]:
+    """Each part's start_char, text and what follows its mark, doing what that line says."""
+    parts, args = [], {}
+    while args is not None:
+        text, is_error = await call(
+            client, "siftdog_extract", {"urls": [LONG], "max_chars": max_chars, **options, **args}
+        )
+        assert not is_error
+        code = re.search(r"between \[page (\w+)\]", text)[1]
+        shown = text.split(f"\n[page {code}]\n")[1].split(f"\n[end of page {code}]")[0]
+        after = text.rsplit(f"[end of page {code}]", 1)[1]
+        parts.append((args.get("start_char", 0), shown, after))
+        more = re.search(r"start_char=(\d+) and text_id=(\w+)\.", after)
+        args = {"start_char": int(more[1]), "text_id": more[2]} if more else None
+    return parts
+
+
+@pytest.mark.parametrize("max_chars", range(200, 212))  # cuts in a word, an indent, a line break
+async def test_a_cut_file_can_be_read_to_its_end_unchanged(tmp_path, max_chars):
+    body = "  top:\n" + "\n".join(f"    - item: {i}\n      size: 1" for i in range(40))
     s = settings()
-    svc = file_service(body, "application/json", s)
+    svc = file_service(f"\n \n{body}\n\n", "application/yaml", s)
     svc.audit = AuditLog(str(tmp_path / "audit.jsonl"))
-    parts, start = [], 0
     async with Client(build_mcp(lambda: svc, s)) as client:
-        while start is not None:
-            args = {"urls": [LONG], "max_chars": 400, "start_char": start}
-            text, is_error = await call(client, "siftdog_extract", args)
-            assert not is_error
-            code = re.search(r"between \[page (\w+)\]", text)[1]
-            shown = text.split(f"\n[page {code}]\n")[1].split(f"\n[end of page {code}]")[0]
-            after = text.rsplit(f"[end of page {code}]", 1)[1]
-            entry = records(tmp_path / "audit.jsonl")[-1]["results"][0]
-            assert entry["sha256"] == hashlib.sha256(body.encode()).hexdigest()
-            assert entry["truncated_sha256"] == hashlib.sha256(shown.encode()).hexdigest()
-            assert entry.get("start_char", 0) == start
-            more = re.search(r"has (\d+) characters.*start_char=(\d+)\.", after)
-            assert ("truncated_at" in entry) == bool(more)
-            parts.append((start, shown.split("\n\n[... truncated")[0]))
-            assert more is None or int(more[1]) == len(body)
-            start = int(more[2]) if more else None
-    assert len(parts) == 3
-    for at, part in parts:
-        assert body[at:].startswith(part)
-    joined = "".join(part for _, part in parts)
-    assert joined.replace(" ", "") == body.replace(" ", "")
+        parts = await read_all(client, max_chars)
+    assert len(parts) > 3
+    assert "".join(shown.split("\n\n[... truncated")[0] for _, shown, _ in parts) == body
+    logged = [r["results"][0] for r in records(tmp_path / "audit.jsonl")]
+    for (start, shown, after), entry in zip(parts, logged, strict=True):
+        assert "changed" not in after
+        assert entry["sha256"] == hashlib.sha256(body.encode()).hexdigest()
+        assert entry["truncated_sha256"] == hashlib.sha256(shown.encode()).hexdigest()
+        assert entry.get("start_char", 0) == start
+        assert ("truncated_at" in entry) == ("start_char=" in after)
+
+
+async def test_reading_on_says_when_the_page_has_changed():
+    s = settings()
+    svc = file_service("a" * 500, "text/plain", s)
+    async with Client(build_mcp(lambda: svc, s)) as client:
+        args = {"urls": [LONG], "max_chars": 200, "start_char": 200}
+        same, _ = await call(client, "siftdog_extract", args)
+        text_id = re.search(r"text_id=(\w+)", same)[1]
+        svc.fetcher = file_service("b" + "a" * 500, "text/plain", s).fetcher
+        changed, _ = await call(client, "siftdog_extract", {**args, "text_id": text_id})
+        both = {"urls": [LONG, LONG + "?2"], "text_id": text_id}
+        refused, is_error = await call(client, "siftdog_extract", both)
+    assert "has changed since" not in same and "has changed since" in changed
+    assert is_error and "one URL at a time" in refused
+
+
+async def test_reading_on_keeps_the_options_that_shaped_the_text(hits):
+    s = settings()
+    svc = service(hits, s)
+    url = "https://docs.example.com/install"
+    async with Client(build_mcp(lambda: svc, s)) as client:
+        args = {"urls": [url], "max_chars": 200}
+        plain, _ = await call(client, "siftdog_extract", args)
+        chosen = {**args, "format": "text", "render_js": False}
+        given, _ = await call(client, "siftdog_extract", chosen)
+        crawl_args = {"url": url, "max_chars": 200, "render_js": False}
+        crawled, _ = await call(client, "siftdog_crawl", crawl_args)
+    assert "with this URL, start_char=" in plain
+    assert 'with this URL, format="text", render_js=false, start_char=' in given
+    assert "with this URL, render_js=false, start_char=" in crawled
 
 
 async def test_reading_past_the_end_says_how_long_the_page_is():
@@ -375,7 +411,7 @@ async def test_crawl_says_how_to_read_on_only_to_a_key_that_can(hits, endpoints,
         args = {"url": "https://docs.example.com/install", "max_chars": 200}
         text, is_error = await call(client, "siftdog_crawl", args)
     assert not is_error and "[... truncated at 200 characters]" in text
-    assert ("start_char=200." in text) is told
+    assert ("start_char=" in text) is told
 
 
 @pytest.mark.parametrize("found", [True, False])

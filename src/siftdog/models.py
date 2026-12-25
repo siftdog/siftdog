@@ -87,6 +87,7 @@ class ExtractResult(BaseModel):
     read_from: ReadFrom = None
     next_char: NextChar = None
     total_chars: NextChar = None
+    text_id: ReadFrom = None  # the start of the whole text's SHA-256, to notice that it changed
 
 
 class FailedResult(BaseModel):

@@ -41,6 +41,7 @@ from .search import SearchService
 log = logging.getLogger(__name__)
 
 MAX_URLS = 20  # in one /extract
+TEXT_ID = 12  # characters of a text's SHA-256 that tell its versions apart
 
 
 class OperationError(Exception):
@@ -51,11 +52,13 @@ class OperationError(Exception):
         self.headers = headers
 
 
-def clip(text: str, max_chars: int) -> str:
-    """Page text cut to `max_chars` (MCP's limit per page), with a note saying so."""
+def clip(text: str, max_chars: int) -> tuple[str, int]:
+    """Page text cut to `max_chars` (MCP's limit per page), with a note saying so, and how many of
+    its characters that shows. The whitespace before the cut is left for the next part."""
     if len(text) <= max_chars:
-        return text
-    return text[:max_chars].rstrip() + f"\n\n[... truncated at {max_chars} characters]"
+        return text, len(text)
+    kept = text[:max_chars].rstrip() or text[:max_chars]
+    return f"{kept}\n\n[... truncated at {max_chars} characters]", len(kept)
 
 
 def _truncated(
@@ -71,11 +74,13 @@ def _truncated(
         text = getattr(result, field)
         if text is not None and (start_char or len(text) > max_chars):
             more = len(text) > start_char + max_chars
-            shown = clip(text[start_char:], max_chars)
+            shown, kept = clip(text[start_char:], max_chars)
             note_truncated(entry, max_chars if more else None, shown, start_char)
             update: dict = {field: shown}
-            if more and isinstance(result, ExtractResult):
-                update |= {"next_char": start_char + max_chars, "total_chars": len(text)}
+            if isinstance(result, ExtractResult):
+                update["text_id"] = entry["sha256"][:TEXT_ID]
+                if more:
+                    update |= {"next_char": start_char + kept, "total_chars": len(text)}
             result = result.model_copy(update=update)
         cut.append(result)
     return cut

@@ -229,7 +229,8 @@ Tool calls get the policy of the key that opened the connection, and appear in t
 The tools cut each page at `max_chars` characters (4,000 unless the agent asks for more, up to
 50,000). After a page that was cut, `siftdog_extract` and `siftdog_crawl` say how long it is and which
 `start_char` to give `siftdog_extract` to read on. Each part is a new request: the page is fetched
-again, and counts towards the key's limits.
+again, and counts towards the key's limits. The `text_id` given with it lets Siftdog say so if the
+page has changed in between.
 
 **Or run it locally over stdio** with [uv](https://docs.astral.sh/uv/), no server needed.
 `SEARXNG_URL` (or a search API key) is only needed for `siftdog_search`:
@@ -746,7 +747,7 @@ in 25 ways: 23 of them never got it through, and the two that use a stylesheet m
 150).
 
 Limits: styles from stylesheets (`class="hidden"`), article text that a nearly empty page keeps in
-its structured data, comments and HTML inside a Markdown file (it's returned as written), text coloured like the background of another
+its structured data, comments and hidden HTML in a Markdown file (it's returned as written), text coloured like the background of another
 element and content a page's scripts change aren't detected, and neither is an instruction in
 plain sight. Scripts' changes are seen on pages that are [rendered](#javascript-rendering), which
 are checked as their scripts leave them. Text is kept where a style is also how pages show things: boxes a carousel has moved a few

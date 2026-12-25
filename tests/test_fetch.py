@@ -645,6 +645,7 @@ async def test_every_fetch_under_way_can_have_a_connection(private_ok):
         ("application/problem+json; charset=utf-8", '{"title": "caf\u00e9"}'),
         ("text/markdown; charset=utf-8", "# Title\n\n<div>a</div>\n\n- one\n- two"),
         ("application/yaml", "a:\n  - 1\n  - 2"),
+        ("application/yaml", "  a: 1\n  b: 2"),
         ("application/openapi+yaml", "openapi: 3.1.0"),
     ],
 )
