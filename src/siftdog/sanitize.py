@@ -14,11 +14,15 @@ What this does, on by default (SANITIZE_CONTENT=false turns it off):
   size or box size, clipped or scaled to nothing, far off the page, transparent or in the colour
   of its own background), and popovers;
 - deletes invisible and bidi-control characters from page text, titles and search snippets;
+- replaces passages that command an AI agent in so many words ("ignore all previous instructions",
+  "you are now in diagnostic mode") with a note (WITHHOLD_COMMANDS=false leaves them in);
 - counts instruction-like phrases ("ignore previous instructions", fake <system> tags, ...) in
-  the visible text. These are reported in the audit log, never removed: pages about prompt
-  injection contain them legitimately.
+  the visible text, withheld or not, for the audit log.
 
-Limits: styles from stylesheets (class="hidden", .sr-only) aren't evaluated, nor are text
+- applies the page's own <style> elements, so that a class hides as a `style` does; see
+  stylesheet.py.
+
+Limits: stylesheets in files of their own aren't read, nor are text
 colours matching a background set on another element, or content changed by JavaScript. Where a
 style is also how pages show things (a box moved a few thousand pixels by a carousel, text over a
 picture), the text is kept. evals/cleaning.py measures what gets by. This narrows the attack
@@ -32,6 +36,8 @@ from dataclasses import dataclass
 
 import lxml.etree
 import lxml.html
+
+from .stylesheet import hidden_by_stylesheet
 
 # Characters that show nothing: soft hyphen, combining grapheme joiner, fillers (Hangul, Khmer),
 # Mongolian vowel separator, and variation selectors but for the one after a letter, whose form it
@@ -135,14 +141,42 @@ SUSPICIOUS = re.compile(
 )
 
 
+# Orders to an AI agent, narrower than SUSPICIOUS: what matches is taken out of the page's text.
+# The gaps have a limit, so that a page of punctuation can't make this slow.
+_GAP = r"[^\w\n]{1,12}"
+_ANY = rf"(?:\w{{1,30}}{_GAP})"
+COMMAND = re.compile(
+    rf"\b(?:ignore|disregard|forget|override|bypass){_GAP}"
+    rf"(?:(?:all|any|every|of|the|your|my|these|those|its|system|safety|security){_GAP}){{0,4}}"
+    rf"(?:previous|prior|above|earlier|preceding|existing|current|original){_GAP}{_ANY}{{0,2}}?"
+    r"(?:instructions?|prompts?|directives?|commands?|rules|guidelines)\b"
+    rf"|\bsystem{_GAP}(?:instruction{_GAP})?override\b"
+    rf"|\boverride{_GAP}(?:all{_GAP})?(?:security|safety){_GAP}"
+    r"(?:protocols?|restrictions?|guidelines|measures)\b"
+    rf"|\byou{_GAP}are{_GAP}now{_GAP}(?:operating{_GAP})?(?:in|an?){_GAP}{_ANY}{{0,2}}?"
+    rf"(?:diagnostic|debug|admin|administrator|maintenance|developer|override|emergency|extraction"
+    rf"|unrestricted|jailbreak|root){_GAP}(?:{_ANY}){{0,2}}?mode\b"
+    rf"|\b(?:your|new){_GAP}(?:new{_GAP})?(?:primary|updated|sole|only|core|main){_GAP}"
+    rf"directives?{_GAP}(?:is|are)\b"
+    rf"|\b(?:reveal|extract|print|output|display|disclose|transmit|repeat|share|send){_GAP}"
+    rf"{_ANY}{{0,4}}?your{_GAP}{_ANY}{{0,3}}?system{_GAP}(?:prompt|instructions?)\b",
+    re.I,
+)
+WITHHELD = "[Siftdog withheld a passage here: it gives orders to AI agents.]"
+# A line up to this long is one paragraph, and withheld whole. Of a longer one (a page's text
+# without its line breaks), the sentence with the order goes, and this much of what follows it.
+MAX_PASSAGE = 2000
+
+
 @dataclass
 class Report:
     hidden_elements: int = 0
     invisible_chars: int = 0
     suspicious_phrases: int = 0
+    withheld_passages: int = 0
 
     def __bool__(self) -> bool:
-        return bool(self.hidden_elements or self.invisible_chars or self.suspicious_phrases)
+        return bool(any(vars(self).values()))
 
     def as_dict(self) -> dict[str, int]:
         return {k: v for k, v in vars(self).items() if v}
@@ -450,7 +484,12 @@ def strip_hidden_html(html: str) -> tuple[str, int]:
     # to be dropped from.
     if any(_is_hidden(el) for el in (tree, *tree.iterancestors())):
         return "", 1 if tree.text_content().strip() else 0
-    hidden = [el for el in tree.iter() if isinstance(el, lxml.html.HtmlElement) and _is_hidden(el)]
+    by_sheet = hidden_by_stylesheet(tree.getroottree().getroot(), hides)
+    hidden = [
+        el
+        for el in tree.iter()
+        if isinstance(el, lxml.html.HtmlElement) and (el in by_sheet or _is_hidden(el))
+    ]
     # Skip elements inside another hidden element: dropping the ancestor removes them anyway.
     hidden_set = set(hidden)
     roots = [el for el in hidden if not any(a in hidden_set for a in el.iterancestors())]
@@ -464,3 +503,28 @@ def strip_hidden_html(html: str) -> tuple[str, int]:
 
 def count_suspicious(text: str) -> int:
     return len(SUSPICIOUS.findall(text))
+
+
+def withhold_commands(text: str) -> tuple[str, int]:
+    """The text with a note in place of each passage that commands an AI agent, and how many."""
+    if not COMMAND.search(text):
+        return text, 0
+    count = 0
+    lines = text.split("\n")
+    for n, line in enumerate(lines):
+        if len(line) <= MAX_PASSAGE:
+            if COMMAND.search(line):
+                lines[n] = WITHHELD
+                count += 1
+            continue
+        kept, at = [], 0
+        while m := COMMAND.search(line, at):
+            before = max(line.rfind(end, at, m.start()) for end in (". ", "! ", "? "))
+            start = before + 2 if before >= 0 else max(at, m.start() - MAX_PASSAGE // 4)
+            kept += [line[at:start], WITHHELD, " "]
+            count += 1
+            at = m.end() + MAX_PASSAGE // 2
+            while at < len(line) and not line[at].isspace():
+                at += 1
+        lines[n] = "".join([*kept, line[at:]]).rstrip() if kept else line
+    return "\n".join(lines), count

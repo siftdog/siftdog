@@ -85,6 +85,7 @@ class Extracts(Protocol):
         fmt: str,
         advanced: bool,
         sanitize: bool,
+        withhold: bool = False,
         agent: str = "",
         ranking: Ranking | None = None,
         patience: Patience | None = None,
@@ -113,12 +114,19 @@ class InThread:
         fmt: str,
         advanced: bool,
         sanitize: bool,
+        withhold: bool = False,
         agent: str = "",
         ranking: Ranking | None = None,
         patience: Patience | None = None,
     ) -> Document:
         return await asyncio.to_thread(
-            _read, page, ranking, fmt=fmt, advanced=advanced, sanitize=sanitize
+            _read,
+            page,
+            ranking,
+            fmt=fmt,
+            advanced=advanced,
+            sanitize=sanitize,
+            withhold=withhold,
         )
 
 
@@ -284,6 +292,7 @@ class Extractor:
         fmt: str,
         advanced: bool,
         sanitize: bool,
+        withhold: bool = False,
         agent: str = "",
         ranking: Ranking | None = None,
         patience: Patience | None = None,
@@ -295,6 +304,7 @@ class Extractor:
             "fmt": fmt,
             "advanced": advanced,
             "sanitize": sanitize,
+            "withhold": withhold,
             "ranking": asdict(ranking) if ranking else None,
         }
         share = self._shares.get(agent)
@@ -418,7 +428,7 @@ def main() -> None:
         failed = None
         try:
             page = Page(url=job["url"], html=job["html"], content_type=job["content_type"])
-            options = {name: job[name] for name in ("fmt", "advanced", "sanitize")}
+            options = {name: job[name] for name in ("fmt", "advanced", "sanitize", "withhold")}
             ranking = Ranking(**job["ranking"]) if job["ranking"] else None
             answer = {"document": asdict(_read(page, ranking, **options)), "memory": _memory()}
         except MemoryError:

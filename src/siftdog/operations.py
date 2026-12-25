@@ -138,6 +138,7 @@ async def read_page(
             fmt=fmt,
             advanced=advanced,
             sanitize=service.fetcher.sanitize,
+            withhold=service.fetcher.withhold,
             agent=policy.name,
             patience=patience,
         )

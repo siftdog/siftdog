@@ -66,6 +66,11 @@ def is_plain(content_type: str) -> bool:
     return content_type in PLAIN_TYPES or content_type.endswith(("+json", "+yaml"))
 
 
+def is_data(content_type: str) -> bool:
+    """Whether a plain file is JSON or YAML, which programs parse."""
+    return is_plain(content_type) and content_type.endswith(("json", "yaml"))
+
+
 BLOCKED = "blocked by this key's domain policy"
 TOO_LARGE = "response too large"
 
@@ -353,6 +358,7 @@ class Fetcher:
         self._public_client = public_client or client
         self._settings = settings
         self.sanitize = settings.sanitize_content  # read by callers of extract()
+        self.withhold = settings.sanitize_content and settings.withhold_commands  # so is this
         self._slots = asyncio.Semaphore(fetch_slots(settings))
         # By agent, each kept only while one of its fetches uses it.
         self._agent_slots: WeakValueDictionary[str, asyncio.Semaphore] = WeakValueDictionary()

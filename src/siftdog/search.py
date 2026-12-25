@@ -7,7 +7,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from .answer import AnswerGenerator
-from .audit import AuditLog, note_fetch
+from .audit import AuditLog, note_fetch, note_sanitized
 from .extract import Document
 from .extractor import ExtractError, Extracts, InThread, Patience, Ranking
 from .fetch import Fetcher, FetchError
@@ -17,7 +17,7 @@ from .models import SearchRequest, SearchResult
 from .policy import UNRESTRICTED, Policy, RateLimiter, domain_in, host_of, request_domains
 from .providers import Hit, Hits, ProviderError, SearchProvider
 from .rank import bm25_scores, combine_scores
-from .sanitize import clean_text
+from .sanitize import clean_text, withhold_commands
 
 if TYPE_CHECKING:
     from .render import Renderer
@@ -39,6 +39,16 @@ def resolve_time_range(req: SearchRequest) -> str | None:
     if req.days <= 31:
         return "month"
     return "year"
+
+
+def _without_commands(hit: Hit) -> Hit:
+    """Snippets quote pages, and what a page orders AI agents to do is withheld here too."""
+    title, in_title = withhold_commands(hit.title)
+    snippet, in_snippet = withhold_commands(hit.snippet)
+    if not (in_title or in_snippet):
+        return hit
+    note_sanitized(hit.url, {"withheld_passages": in_title + in_snippet})
+    return replace(hit, title=title, snippet=snippet)
 
 
 class SearchService:
@@ -131,6 +141,8 @@ class SearchService:
                 )
                 for h in hits
             ]
+        if self.fetcher.withhold:
+            hits = [_without_commands(h) for h in hits]
         advanced = req.search_depth == "advanced"
         raw_fmt = "text" if req.include_raw_content == "text" else "markdown"
         docs: list[Document | None] = [None] * len(hits)
@@ -179,6 +191,7 @@ class SearchService:
                 fmt=fmt,
                 advanced=ranking is not None,
                 sanitize=self.fetcher.sanitize,
+                withhold=self.fetcher.withhold,
                 agent=policy.name,
                 ranking=ranking,
                 patience=patience,

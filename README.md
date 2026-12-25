@@ -727,6 +727,9 @@ removes it before page text reaches the caller, for search (`advanced` and raw c
   `display:none`, `visibility:hidden`, next to no opacity, font size or box size, clipping or
   scaling to nothing, positions far off the page, and text that is transparent or in the colour of
   its own background. Popovers are dropped too.
+- **The page's own `<style>` elements count as well**, so text hidden by a class or an id goes the
+  same way. It's kept where the page has a rule that shows it in another state or on another screen
+  (tabs, menus, `@media`), where it fades in, and where it is most of the page's text.
 - **Pages are decoded as browsers decode them**, so the markup checked is the markup a reader
   sees: only charset names browsers know count (a page can't name UTF-7 to turn text into
   tags), read from where browsers read them. Pages in ISO-2022-JP, or in a charset browsers
@@ -735,21 +738,24 @@ removes it before page text reaches the caller, for search (`advanced` and raw c
   zero-width characters, bidi controls, blank fillers, and the Unicode tag characters and
   variation selectors that can spell out text invisibly.
 - **Instruction-like phrases** in visible text ("ignore previous instructions", fake
-  `<system>` tags, ...) are counted but never removed, since pages about prompt injection
-  contain them legitimately.
+  `<system>` tags, ...) are counted in the audit log.
+- **Open orders to AI agents** ("ignore all previous instructions", "you are now in diagnostic
+  mode") are withheld: a note takes the place of that paragraph, or of about 1,000 characters from
+  the order on where a page's text has no paragraphs. The rest of the page stays, and so do JSON and
+  YAML files. Search snippets are checked too. Pages about prompt injection lose the paragraphs that
+  quote one; `WITHHOLD_COMMANDS=false` leaves them in. An order in other words gets through.
 
 [Audit log](#audit-log) records include a `sanitized` list per page, e.g.
-`{"url": "...", "hidden_elements": 2, "suspicious_phrases": 1}`. Hidden text is normal on most
+`{"url": "...", "hidden_elements": 2, "suspicious_phrases": 1, "withheld_passages": 1}`. Hidden text is normal on most
 sites (menus, dialogs); `suspicious_phrases` is the signal worth alerting on.
 
 [Measured](evals/README.md#cleaning-how-much-hidden-text-gets-by) on 150 pages with the same text hidden
-in 25 ways: 23 of them never got it through, and the two that use a stylesheet mostly did (139 of
-150).
+in 25 ways, two of them by a class in a `<style>`: none got it through.
 
-Limits: styles from stylesheets (`class="hidden"`), article text that a nearly empty page keeps in
+Limits: stylesheets in files of their own (most sites' are), article text that a nearly empty page keeps in
 its structured data, comments and hidden HTML in a Markdown file (it's returned as written), text coloured like the background of another
 element and content a page's scripts change aren't detected, and neither is an instruction in
-plain sight. Scripts' changes are seen on pages that are [rendered](#javascript-rendering), which
+plain sight that isn't worded as an open order. Scripts' changes are seen on pages that are [rendered](#javascript-rendering), which
 are checked as their scripts leave them. Text is kept where a style is also how pages show things: boxes a carousel has moved a few
 thousand pixels, flex items that scroll, or white text over a picture. Rarer styles that hide text
 (a colour given as `oklch()`, a size that needs working out) get through. This narrows the attack surface; agents should
@@ -829,7 +835,7 @@ after a `?`.
 Environment variables (see `.env.example`): `KEY_STORE`, `API_KEYS`, `ALLOW_NO_AUTH`,
 `POLICY_FILE`, `POLICY`, `AUDIT_LOG`, `AUDIT_LOG_QUERIES`, `AUDIT_SIGNING_KEY`,
 `SEARCH_PROVIDERS`, `SEARXNG_URL`, `BRAVE_API_KEY`, `EXA_API_KEY`, `MOJEEK_API_KEY`,
-`PARALLEL_API_KEY`, `TAVILY_API_KEY`, `SANITIZE_CONTENT`, `ANSWER_ENABLED`,
+`PARALLEL_API_KEY`, `TAVILY_API_KEY`, `SANITIZE_CONTENT`, `WITHHOLD_COMMANDS`, `ANSWER_ENABLED`,
 `ANSWER_MODEL`, `ANSWER_EFFORT`, `FETCH_TIMEOUT`, `FETCH_CONCURRENCY`, `FETCH_MAX_BYTES`,
 `EXTRACT_TIMEOUT`, `ALLOW_PRIVATE_NETWORKS`, `CRAWL_MAX_LIMIT`, `BROWSER_URL`, `RENDER_TIMEOUT`,
 `RENDER_CONCURRENCY`, `RENDER_MAX_REQUESTS`, `RENDER_BUDGET`, `MCP_ALLOWED_HOSTS`, `MCP_STATELESS`.

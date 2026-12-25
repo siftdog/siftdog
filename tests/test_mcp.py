@@ -49,6 +49,7 @@ async def test_instructions_mention_cleaning_only_when_it_is_on(hits, sanitize):
     async with Client(build_mcp(lambda: svc, s)) as client:
         assert client.instructions.startswith("Siftdog is the web search and fetch server")
         assert ("hidden elements" in client.instructions) is sanitize
+        assert ("withheld" in client.instructions) is sanitize
 
 
 async def test_lists_read_only_tools(mcp_client):
