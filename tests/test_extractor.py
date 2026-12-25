@@ -121,12 +121,12 @@ async def test_a_worker_that_cannot_start_is_in_the_log(monkeypatch, caplog, ext
     assert "page reader" in caplog.text
 
 
-async def test_why_a_worker_did_not_start_is_in_the_log(monkeypatch, caplog, extractor):
-    monkeypatch.setattr("siftdog.extractor._environment", lambda: {"PYTHONPATH": "/nowhere"})
-    monkeypatch.setattr(sys, "executable", sys._base_executable)
+async def test_why_a_worker_did_not_start_is_in_the_log(monkeypatch, caplog, extractor, tmp_path):
+    (tmp_path / "siftdog.py").write_text("raise ImportError('a library is missing')")
+    monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
     with pytest.raises(ExtractError):
         await extractor.extract(page(PAGES[INSTALL]), **OPTIONS)
-    assert "No module named" in caplog.text
+    assert "ImportError: a library is missing" in caplog.text
 
 
 async def test_a_worker_that_took_much_memory_is_replaced(monkeypatch, extractor):
