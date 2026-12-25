@@ -45,12 +45,25 @@ MAX_CONNECTIONS = 100  # of an HTTP client, at least: httpx's default
 # with 404. A rendered page's files are asked for with the browser's own Accept instead.
 ACCEPT_PAGE = "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.5"
 TEXT_TYPES = ("text/html", "application/xhtml+xml", "text/plain", "application/xml", "text/xml")
+# Read as they are, like text/plain; so are types ending in +json or +yaml (see `is_plain`).
+PLAIN_TYPES = {
+    "text/plain",
+    "application/json", "text/json",
+    "text/markdown", "text/x-markdown",
+    "application/yaml", "application/x-yaml", "text/yaml", "text/x-yaml",
+}  # fmt: skip
 # Compressed bodies are inflated here, not by httpx (see `_Inflater`), so only these are asked for.
 ACCEPT_ENCODING = "gzip, deflate"
 _WBITS = {"gzip": 16 + zlib.MAX_WBITS, "x-gzip": 16 + zlib.MAX_WBITS, "deflate": zlib.MAX_WBITS}
 # Compressions this server can't read. Other values ("identity", or "UTF-8" and the like from a
 # misconfigured server) are ignored, as httpx and browsers ignore them.
 _UNREAD = {"br", "zstd", "compress", "x-compress"}
+
+
+def is_plain(content_type: str) -> bool:
+    """Whether a file of this type (lower case, without parameters) is text to hand over as it is
+    written, not markup to read the text out of."""
+    return content_type in PLAIN_TYPES or content_type.endswith(("+json", "+yaml"))
 
 
 BLOCKED = "blocked by this key's domain policy"
@@ -505,7 +518,7 @@ class Fetcher:
             raise FetchError(f"HTTP {resp.status_code}")
         content_type = resp.headers.get("content-type", "")
         content_type = content_type.split(";")[0].strip().lower()  # case-insensitive
-        if content_type and not content_type.startswith(TEXT_TYPES):
+        if content_type and not (content_type.startswith(TEXT_TYPES) or is_plain(content_type)):
             # The site's words, which the agent reads: only what a type can look like.
             known = re.fullmatch(r"[\w.+-]{1,60}/[\w.+-]{1,100}", content_type, re.ASCII)
             raise FetchError(f"unsupported content type{f': {content_type}' if known else ''}")

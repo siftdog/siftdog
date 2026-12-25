@@ -41,6 +41,7 @@ from .search import SearchService
 log = logging.getLogger(__name__)
 
 MAX_URLS = 20  # in one /extract
+TEXT_ID = 12  # characters of a text's SHA-256 that tell its versions apart
 
 
 class OperationError(Exception):
@@ -51,25 +52,36 @@ class OperationError(Exception):
         self.headers = headers
 
 
-def clip(text: str, max_chars: int) -> str:
-    """Page text cut to `max_chars` (MCP's limit per page), with a note saying so."""
+def clip(text: str, max_chars: int) -> tuple[str, int]:
+    """Page text cut to `max_chars` (MCP's limit per page), with a note saying so, and how many of
+    its characters that shows. The whitespace before the cut is left for the next part."""
     if len(text) <= max_chars:
-        return text
-    return text[:max_chars].rstrip() + f"\n\n[... truncated at {max_chars} characters]"
+        return text, len(text)
+    kept = text[:max_chars].rstrip() or text[:max_chars]
+    return f"{kept}\n\n[... truncated at {max_chars} characters]", len(kept)
 
 
-def _truncated(results: list, entries: list[dict], field: str, max_chars: int | None) -> list:
-    """`results` with each one's `field` cut to `max_chars`. The audit entries keep the whole
-    text's hash in `sha256`, and add the hash of what the caller got for each page that was cut."""
+def _truncated(
+    results: list, entries: list[dict], field: str, max_chars: int | None, start_char: int = 0
+) -> list:
+    """`results` with each one's `field` cut to `max_chars`, from `start_char` on. The audit
+    entries keep the whole text's hash in `sha256`, and add the hash of what the caller got for each
+    page that was cut. An ExtractResult that was cut says where to read on."""
     if max_chars is None:
         return results
     cut = []
     for result, entry in zip(results, entries, strict=True):
         text = getattr(result, field)
-        if text is not None and len(text) > max_chars:
-            shown = clip(text, max_chars)
-            note_truncated(entry, max_chars, shown)
-            result = result.model_copy(update={field: shown})
+        if text is not None and (start_char or len(text) > max_chars):
+            more = len(text) > start_char + max_chars
+            shown, kept = clip(text[start_char:], max_chars)
+            note_truncated(entry, max_chars if more else None, shown, start_char)
+            update: dict = {field: shown}
+            if isinstance(result, ExtractResult):
+                update["text_id"] = entry["sha256"][:TEXT_ID]
+                if more:
+                    update |= {"next_char": start_char + kept, "total_chars": len(text)}
+            result = result.model_copy(update=update)
         cut.append(result)
     return cut
 
@@ -218,6 +230,8 @@ async def run_search(
         entries = [returned(r.url, r.content, r.raw_content) for r in resp.results]
         resp.results = _truncated(resp.results, entries, "content", max_chars)
         record.update(results=entries, answer=resp.answer is not None)
+        if resp.failed_engines:
+            record["failed_engines"] = resp.failed_engines
         return resp
 
 
@@ -239,9 +253,10 @@ async def _search(
         raise OperationError(403, reason)
     req = scope_search(req, policy)
     record.update(include_domains=req.include_domains, exclude_domains=req.exclude_domains)
+    failed_engines: list[str] = []
     async with metered(service.meter, policy, "search", req, 1) as count:
         try:
-            results, images = await service.search(req, policy)
+            results, images = await service.search(req, policy, failed_engines)
         except ProviderError as e:
             # Log it too: with a single backend there is no fallback chain to log the reason.
             # ProviderError messages name the backend and status, never the query or the key.
@@ -261,6 +276,7 @@ async def _search(
         answer=answer,
         images=images,
         results=results,
+        failed_engines=failed_engines,
         response_time=round(time.perf_counter() - start, 2),
     )
 
@@ -271,17 +287,19 @@ async def run_extract(
     policy: Policy = UNRESTRICTED,
     *,
     max_chars: int | None = None,
+    start_char: int = 0,
 ) -> ExtractResponse:
-    """`max_chars` cuts each page's raw_content; see `clip`."""
+    """`max_chars` cuts each page's raw_content; see `clip`. With it, `start_char` leaves out what
+    comes before that position, to read on in a page that was cut."""
     requested = [req.urls] if isinstance(req.urls, str) else req.urls
     async with audited(
         service.audit, "extract", policy.name, **key_id(policy), urls=requested[:MAX_URLS]
     ) as record:
         if len(requested) > MAX_URLS:  # refused, so there's no need to list them all
             record["urls_left_out"] = len(requested) - MAX_URLS
-        resp = await _extract(service, req, policy, requested)
+        resp = await _extract(service, req, policy, requested, start_char)
         entries = [returned(r.url, r.raw_content) for r in resp.results]
-        resp.results = _truncated(resp.results, entries, "raw_content", max_chars)
+        resp.results = _truncated(resp.results, entries, "raw_content", max_chars, start_char)
         record.update(
             results=entries, failed=[{"url": f.url, "error": f.error} for f in resp.failed_results]
         )
@@ -289,7 +307,11 @@ async def run_extract(
 
 
 async def _extract(
-    service: SearchService, req: ExtractRequest, policy: Policy, urls: list[str]
+    service: SearchService,
+    req: ExtractRequest,
+    policy: Policy,
+    urls: list[str],
+    start_char: int = 0,
 ) -> ExtractResponse:
     start = time.perf_counter()
     if not urls or len(urls) > MAX_URLS:
@@ -322,6 +344,12 @@ async def _extract(
             return FailedResult(url=url, error=str(e))
         if not doc.content:
             return FailedResult(url=url, error="no extractable content")
+        if start_char >= len(doc.content):
+            return FailedResult(
+                url=url,
+                error=f"nothing at start_char {start_char}: "
+                f"the page's text has {len(doc.content)} characters",
+            )
         return ExtractResult(
             url=url,
             raw_content=doc.content,

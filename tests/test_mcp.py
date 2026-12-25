@@ -1,6 +1,7 @@
 import hashlib
 import logging
 import re
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -13,6 +14,7 @@ from siftdog.audit import AuditLog
 from siftdog.config import Settings
 from siftdog.fetch import Fetcher
 from siftdog.mcp_server import build_mcp
+from siftdog.providers import Hits
 from siftdog.search import SearchService
 
 TOOLS = {"siftdog_search", "siftdog_extract", "siftdog_crawl", "siftdog_map"}
@@ -311,3 +313,118 @@ def test_stateless_mcp_refuses_streams_that_would_stay_open(hits):
 def test_rest_endpoints_unaffected(hits):
     with http_client(hits) as client:
         assert client.post("/extract", json={"urls": list(PAGES)[:1]}).status_code == 200
+
+
+# --- Reading on in a long page, other file types, failed engines ------------------------------
+
+LONG = "https://docs.example.com/long.json"
+
+
+def file_service(body: str, content_type: str, s: Settings) -> SearchService:
+    def handler(request):
+        return httpx.Response(200, headers={"content-type": content_type}, content=body.encode())
+
+    fetcher = Fetcher(httpx.AsyncClient(transport=httpx.MockTransport(handler)), s)
+    return SearchService(FakeProvider([]), fetcher, None)
+
+
+async def read_all(client: Client, max_chars: int, **options) -> list[tuple[int, str, str]]:
+    """Each part's start_char, text and what follows its mark, doing what that line says."""
+    parts, args = [], {}
+    while args is not None:
+        text, is_error = await call(
+            client, "siftdog_extract", {"urls": [LONG], "max_chars": max_chars, **options, **args}
+        )
+        assert not is_error
+        code = re.search(r"between \[page (\w+)\]", text)[1]
+        shown = text.split(f"\n[page {code}]\n")[1].split(f"\n[end of page {code}]")[0]
+        after = text.rsplit(f"[end of page {code}]", 1)[1]
+        parts.append((args.get("start_char", 0), shown, after))
+        more = re.search(r"start_char=(\d+) and text_id=(\w+)\.", after)
+        args = {"start_char": int(more[1]), "text_id": more[2]} if more else None
+    return parts
+
+
+@pytest.mark.parametrize("max_chars", range(200, 212))  # cuts in a word, an indent, a line break
+async def test_a_cut_file_can_be_read_to_its_end_unchanged(tmp_path, max_chars):
+    body = "  top:\n" + "\n".join(f"    - item: {i}\n      size: 1" for i in range(40))
+    s = settings()
+    svc = file_service(f"\n \n{body}\n\n", "application/yaml", s)
+    svc.audit = AuditLog(str(tmp_path / "audit.jsonl"))
+    async with Client(build_mcp(lambda: svc, s)) as client:
+        parts = await read_all(client, max_chars)
+    assert len(parts) > 3
+    assert "".join(shown.split("\n\n[... truncated")[0] for _, shown, _ in parts) == body
+    logged = [r["results"][0] for r in records(tmp_path / "audit.jsonl")]
+    for (start, shown, after), entry in zip(parts, logged, strict=True):
+        assert "changed" not in after
+        assert entry["sha256"] == hashlib.sha256(body.encode()).hexdigest()
+        assert entry["truncated_sha256"] == hashlib.sha256(shown.encode()).hexdigest()
+        assert entry.get("start_char", 0) == start
+        assert ("truncated_at" in entry) == ("start_char=" in after)
+
+
+async def test_reading_on_says_when_the_page_has_changed():
+    s = settings()
+    svc = file_service("a" * 500, "text/plain", s)
+    async with Client(build_mcp(lambda: svc, s)) as client:
+        args = {"urls": [LONG], "max_chars": 200, "start_char": 200}
+        same, _ = await call(client, "siftdog_extract", args)
+        text_id = re.search(r"text_id=(\w+)", same)[1]
+        svc.fetcher = file_service("b" + "a" * 500, "text/plain", s).fetcher
+        changed, _ = await call(client, "siftdog_extract", {**args, "text_id": text_id})
+        both = {"urls": [LONG, LONG + "?2"], "text_id": text_id}
+        refused, is_error = await call(client, "siftdog_extract", both)
+    assert "has changed since" not in same and "has changed since" in changed
+    assert is_error and "one URL at a time" in refused
+
+
+async def test_reading_on_keeps_the_options_that_shaped_the_text(hits):
+    s = settings()
+    svc = service(hits, s)
+    url = "https://docs.example.com/install"
+    async with Client(build_mcp(lambda: svc, s)) as client:
+        args = {"urls": [url], "max_chars": 200}
+        plain, _ = await call(client, "siftdog_extract", args)
+        chosen = {**args, "format": "text", "render_js": False}
+        given, _ = await call(client, "siftdog_extract", chosen)
+        crawl_args = {"url": url, "max_chars": 200, "render_js": False}
+        crawled, _ = await call(client, "siftdog_crawl", crawl_args)
+    assert "with this URL, start_char=" in plain
+    assert 'with this URL, format="text", render_js=false, start_char=' in given
+    assert "with this URL, render_js=false, start_char=" in crawled
+
+
+async def test_reading_past_the_end_says_how_long_the_page_is():
+    s = settings()
+    svc = file_service("[1, 2]", "application/json", s)
+    async with Client(build_mcp(lambda: svc, s)) as client:
+        text, _ = await call(client, "siftdog_extract", {"urls": [LONG], "start_char": 6})
+    assert "## Failed" in text and "the page's text has 6 characters" in text
+
+
+@pytest.mark.parametrize("endpoints, told", [('["crawl", "extract"]', True), ('["crawl"]', False)])
+async def test_crawl_says_how_to_read_on_only_to_a_key_that_can(hits, endpoints, told):
+    s = settings(policy=f"[default]\nendpoints = {endpoints}")
+    svc = service(hits, s)
+    async with Client(build_mcp(lambda: svc, s)) as client:
+        args = {"url": "https://docs.example.com/install", "max_chars": 200}
+        text, is_error = await call(client, "siftdog_crawl", args)
+    assert not is_error and "[... truncated at 200 characters]" in text
+    assert ("start_char=" in text) is told
+
+
+@pytest.mark.parametrize("found", [True, False])
+async def test_search_says_when_engines_failed(hits, tmp_path, found):
+    """Also when nothing is left after the domain filters: that isn't "nothing exists"."""
+    s = settings()
+    svc = service(Hits(hits, ["brave (too many requests)"]), s)
+    svc.provider.search = AsyncMock(return_value=svc.provider.hits)
+    svc.audit = AuditLog(str(tmp_path / "audit.jsonl"))
+    domains = [] if found else ["elsewhere.example"]
+    async with Client(build_mcp(lambda: svc, s)) as client:
+        args = {"query": "install", "include_domains": domains}
+        text, is_error = await call(client, "siftdog_search", args)
+    assert not is_error and ("No results for" in text) is not found
+    assert "results may be missing: brave (too many requests)." in text
+    assert records(tmp_path / "audit.jsonl")[0]["failed_engines"] == ["brave (too many requests)"]

@@ -34,6 +34,14 @@ class Hit:
     published_date: str | None = None
 
 
+class Hits(list[Hit]):
+    """Hits from a search that some of the backend's engines had no part in."""
+
+    def __init__(self, hits: Sequence[Hit], failed_engines: Sequence[str]):
+        super().__init__(hits)
+        self.failed_engines = list(failed_engines)  # each as "name (reason)"
+
+
 class SearchProvider(Protocol):
     async def search(
         self,
@@ -185,6 +193,7 @@ class SearxngProvider:
                 # empty 200 and conclude nothing exists.
                 raise ProviderError(f"SearXNG returned no results; failing engines: {engines}")
             log.warning("SearXNG engines failing, results may be incomplete: %s", engines)
+            return Hits(hits, list(failed))
         return hits
 
     async def images(self, query: str, *, max_results: int) -> list[str]:
