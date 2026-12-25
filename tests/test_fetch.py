@@ -9,6 +9,7 @@ import lxml.html
 import pytest
 
 from siftdog import __version__
+from siftdog.app import service_context
 from siftdog.config import Settings
 from siftdog.extract import _images_and_links, extract
 from siftdog.fetch import (
@@ -599,6 +600,34 @@ async def test_all_agents_together_are_limited():
     assert most == 4
 
 
-@pytest.mark.parametrize("address", ["224.0.0.1", "239.255.255.250", "ff02::1", "ff0e::1"])
+@pytest.mark.parametrize(
+    "address",
+    [
+        "224.0.0.1",
+        "239.255.255.250",
+        "ff02::1",
+        "ff0e::1",
+        "::ffff:224.0.0.1",
+        "64:ff9b::efff:fffa",  # NAT64 for 239.255.255.250
+        "::e000:1",  # IPv4-compatible 224.0.0.1
+    ],
+)
 def test_multicast_addresses_are_not_public(address):
     assert not _is_public(address)
+
+
+@pytest.mark.parametrize("private_ok", [False, True])
+async def test_every_fetch_under_way_can_have_a_connection(private_ok):
+    # One that waited for a connection would time out behind another agent's slow sites.
+    s = Settings(
+        _env_file=None,
+        fetch_concurrency=50,
+        allow_private_networks=private_ok,
+        browser_url="http://127.0.0.1:9",
+    )
+    pytest.importorskip("playwright")
+    async with service_context(s) as service:
+        clients = {service.fetcher._client, service.fetcher._public_client}
+        assert len(clients) == (2 if private_ok else 1)
+        for client in clients:
+            assert client._transport._pool._max_connections == 4 * 50 + 2 * 6

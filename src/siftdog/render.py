@@ -238,6 +238,7 @@ class Renderer:
         self._settings = settings
         self._fetcher = fetcher
         self._playwright = playwright  # None: started with the first connection
+        self._starting: asyncio.Task[Playwright] | None = None  # a start under way
         self._browser: Browser | None = None
         self._lock = asyncio.Lock()
         self._slots = asyncio.Semaphore(settings.render_concurrency)
@@ -252,6 +253,10 @@ class Renderer:
             yield renderer
         finally:
             await renderer.close()
+            if renderer._starting is not None:  # given up on by the page that wanted it
+                with suppress(Exception):
+                    async with asyncio.timeout(CLOSE_TIMEOUT):
+                        renderer._playwright = await renderer._starting
             if renderer._playwright is not None:
                 await renderer._playwright.stop()
 
@@ -374,10 +379,16 @@ class Renderer:
         if old is not None:
             with suppress(Error, OSError):
                 await old.stop()
+        # A page that runs out of time stops waiting, but the start goes on, for the next page:
+        # cancelled partway, it would leave a process that nothing stops.
+        if self._starting is None:
+            self._starting = asyncio.create_task(async_playwright().start())
         try:
-            self._playwright = await async_playwright().start()
+            self._playwright = await asyncio.shield(self._starting)
         except Exception as e:  # Playwright raises plain Exception when its process exits
+            self._starting = None
             raise RenderError(f"can't start Playwright: {_first_line(e)}") from None
+        self._starting = None
 
     async def _connect(self) -> "Browser":
         from playwright.async_api import Error

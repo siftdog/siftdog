@@ -39,6 +39,7 @@ from .leaks import scan_all
 MAX_REDIRECTS = 5
 # FETCH_CONCURRENCY is what one agent may fetch at once; all agents together, this many times it.
 AGENTS_AT_FULL_SPEED = 4
+MAX_CONNECTIONS = 100  # of an HTTP client, at least: httpx's default
 # What pages are asked for with. Some sites (crates.io) answer a client that doesn't name HTML
 # with 404. A rendered page's files are asked for with the browser's own Accept instead.
 ACCEPT_PAGE = "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.5"
@@ -222,14 +223,17 @@ _EMBEDS_IPV4 = (
 _LOCAL_NAT64 = ipaddress.ip_network("64:ff9b:1::/48")
 
 
+def _is_global_host(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    # Python counts multicast addresses as global, but they are never one host on the internet.
+    return addr.is_global and not addr.is_multicast
+
+
 def _is_public(ip: str) -> bool:
     addr = ipaddress.ip_address(ip)
-    if addr.is_multicast:  # counted as global too, but never one host on the internet
-        return False
     if isinstance(addr, ipaddress.IPv4Address):
-        return addr.is_global
+        return _is_global_host(addr)
     if addr.ipv4_mapped:
-        return addr.ipv4_mapped.is_global
+        return _is_global_host(addr.ipv4_mapped)
     # Python counts these as global, but they can lead to internal hosts: NAT64 and 6to4
     # addresses through the IPv4 address inside them, deprecated site-local ones (fec0::/10)
     # through networks that still route them.
@@ -238,9 +242,9 @@ def _is_public(ip: str) -> bool:
     embedded = addr.sixtofour
     if embedded is None and any(addr in net for net in _EMBEDS_IPV4):
         embedded = ipaddress.IPv4Address(int(addr) & 0xFFFF_FFFF)
-    if embedded is not None and not embedded.is_global:
+    if embedded is not None and not _is_global_host(embedded):
         return False
-    return addr.is_global
+    return _is_global_host(addr)
 
 
 async def _resolve(host: str, port: int) -> list[str]:
@@ -286,15 +290,22 @@ class PublicOnlyBackend(httpcore.AsyncNetworkBackend):
         await self._inner.sleep(seconds)
 
 
-def public_only_transport(backend: httpcore.AsyncNetworkBackend | None = None):
+def fetch_slots(settings: Settings) -> int:
+    """How many pages all agents together fetch at once."""
+    return settings.fetch_concurrency * AGENTS_AT_FULL_SPEED
+
+
+def public_only_transport(
+    backend: httpcore.AsyncNetworkBackend | None = None, max_connections: int = MAX_CONNECTIONS
+):
     """httpx transport for fetching user-supplied URLs. Passing an explicit transport also
     stops httpx from routing through HTTP(S)_PROXY env vars, which would bypass the check."""
     transport = httpx.AsyncHTTPTransport()
     # httpx has no public hook for the network backend, so swap in an equivalent pool
-    # (same limits as httpx's defaults).
+    # (httpx's default limits, unless given more connections).
     transport._pool = httpcore.AsyncConnectionPool(
         ssl_context=httpx.create_ssl_context(),
-        max_connections=100,
+        max_connections=max_connections,
         max_keepalive_connections=20,
         keepalive_expiry=5.0,
         network_backend=backend or PublicOnlyBackend(),
@@ -320,7 +331,7 @@ class Fetcher:
         self._public_client = public_client or client
         self._settings = settings
         self.sanitize = settings.sanitize_content  # read by callers of extract()
-        self._slots = asyncio.Semaphore(settings.fetch_concurrency * AGENTS_AT_FULL_SPEED)
+        self._slots = asyncio.Semaphore(fetch_slots(settings))
         # By agent, each kept only while one of its fetches uses it.
         self._agent_slots: WeakValueDictionary[str, asyncio.Semaphore] = WeakValueDictionary()
 

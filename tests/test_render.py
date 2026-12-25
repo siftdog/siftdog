@@ -754,6 +754,33 @@ async def test_playwright_that_cant_start_leaves_pages_to_their_html(monkeypatch
         assert "Loading" in await extract(make_service(renderer), APP)
 
 
+@pytest.mark.parametrize("asked_again", [True, False])
+async def test_a_playwright_start_a_page_gave_up_on_is_used_or_stopped(monkeypatch, asked_again):
+    playwright_api = pytest.importorskip("playwright.async_api")
+    go, started, stopped = asyncio.Event(), [], []
+
+    class Slow:
+        async def start(self):
+            started.append(self)
+            await go.wait()
+            return self
+
+        async def stop(self):
+            stopped.append(self)
+
+    monkeypatch.setattr(playwright_api, "async_playwright", Slow)
+    s = Settings(_env_file=None, browser_url="http://127.0.0.1:9")
+    async with Renderer.open(s, None) as renderer:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await renderer._start_playwright()
+        go.set()
+        if asked_again:
+            await renderer._start_playwright()
+            assert renderer._playwright is started[0]
+    assert len(started) == 1 and stopped == started
+
+
 async def test_browser_urls_login_goes_in_a_header_and_never_in_the_log():
     url = "http://user:p%40ss@127.0.0.1:9222"
     endpoint, headers = await _endpoint(url)
