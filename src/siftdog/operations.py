@@ -9,12 +9,14 @@ written to the audit log (on by default; AUDIT_LOG=off turns it off).
 import asyncio
 import logging
 import time
+from collections.abc import Awaitable
 
 from .answer import AnswerError
-from .audit import audited, note_leaks, note_truncated, returned
+from .audit import audited, note_fetch, note_leaks, note_truncated, returned
 from .config import Settings
 from .crawl import FilterError, StartPageError, normalize_start_url, traverse
-from .extract import Document, extract
+from .extract import Document
+from .extractor import ExtractError
 from .fetch import BLOCKED, FetchError, Page
 from .leaks import TOO_LONG, redact, scan_all
 from .metering import metered
@@ -114,22 +116,32 @@ async def read_page(
     page keeps whichever reading has more text ("auto"; true keeps the rendered one if it has
     any). A page the browser can't render keeps its HTML's text; plain text and XML aren't
     rendered. `share` is the request's part of
-    the browser's time, the same for all its pages."""
+    the browser's time, the same for all its pages. Raises ExtractError for a page whose HTML can't
+    be read (in time)."""
 
-    def read(p: Page) -> Document:
-        return extract(p, fmt=fmt, advanced=advanced, sanitize=service.fetcher.sanitize, note=False)
+    def read(p: Page) -> Awaitable[Document]:
+        return service.extractor.extract(
+            p, fmt=fmt, advanced=advanced, sanitize=service.fetcher.sanitize, agent=policy.name
+        )
 
-    doc = await asyncio.to_thread(read, page)
+    try:
+        doc = await read(page)
+    except ExtractError as e:
+        note_fetch(page.url, outcome="error", error=str(e))
+        raise
     renderer = service.renderer if policy.allow_rendering else None
     if renderer is not None and (
         (render_js is True and can_render(page))
         or (render_js == "auto" and needs_rendering(page, doc.content))
     ):
         try:
-            rendered = await asyncio.to_thread(
-                read, await renderer.render(page, policy.allows_url, share)
-            )
-        except RenderError as e:  # in the audit record's `rendered` too
+            shown = await renderer.render(page, policy.allows_url, share)
+            try:
+                rendered = await read(shown)
+            except ExtractError as e:
+                note_fetch(shown.url, outcome="error", error=f"rendered: {e}")
+                raise RenderError(str(e)) from None
+        except RenderError as e:  # in the audit record's `rendered` or `fetches` too
             log.info("rendering failed for %s: %s", redact(page.url), redact(str(e)))
         else:
             keep = len(rendered.content) > len(doc.content)
@@ -289,17 +301,17 @@ async def _extract(
             return FailedResult(url=url, error=BLOCKED)
         try:
             page = await service.fetcher.fetch(url, allow=policy.allows_url, agent=policy.name)
-        except FetchError as e:
+            doc = await read_page(
+                service,
+                page,
+                policy,
+                req.render_js,
+                fmt=req.format,
+                advanced=req.extract_depth == "advanced",
+                share=share,
+            )
+        except FetchError as e:  # ExtractError too
             return FailedResult(url=url, error=str(e))
-        doc = await read_page(
-            service,
-            page,
-            policy,
-            req.render_js,
-            fmt=req.format,
-            advanced=req.extract_depth == "advanced",
-            share=share,
-        )
         if not doc.content:
             return FailedResult(url=url, error="no extractable content")
         return ExtractResult(
@@ -420,6 +432,10 @@ async def _map(
 ) -> MapResponse:
     start = time.perf_counter()
     await scope_traversal(service, settings, req, policy, "map")
+
+    async def read(page: Page) -> Document:  # for its links
+        return await read_page(service, page, policy, False, fmt="markdown", advanced=False)
+
     failed = []
     async with metered(service.meter, policy, "map", req, req.limit) as count:
         try:
@@ -428,6 +444,7 @@ async def _map(
                 service.fetcher,
                 fetch_leaves=False,
                 allow=policy.allows_url,
+                read=read,
                 agent=policy.name,
             )
         except FilterError as e:

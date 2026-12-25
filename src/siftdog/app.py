@@ -17,6 +17,7 @@ from . import __version__
 from .answer import AnswerGenerator
 from .audit import AuditLog
 from .config import Settings, get_settings
+from .extractor import Extractor
 from .fetch import MAX_CONNECTIONS, Fetcher, fetch_slots, public_only_transport
 from .mcp_server import build_mcp, transport_security
 from .metering import Meter
@@ -103,6 +104,9 @@ async def service_context(settings: Settings) -> AsyncIterator[SearchService]:
         renderer = None
         if settings.browser_url:
             renderer = await stack.enter_async_context(Renderer.open(settings, fetcher))
+        extractor = Extractor(settings.extract_timeout)
+        stack.callback(extractor.close)
+        extractor.warm_up()
         yield SearchService(
             provider=build_provider(
                 settings.search_providers, settings.provider_keys(), client, settings.searxng_url
@@ -111,6 +115,7 @@ async def service_context(settings: Settings) -> AsyncIterator[SearchService]:
             answerer=AnswerGenerator(settings) if settings.answer_enabled else None,
             audit=AuditLog.from_settings(settings),
             renderer=renderer,
+            extractor=extractor,
         )
 
 

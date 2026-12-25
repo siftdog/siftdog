@@ -7,8 +7,9 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from .answer import AnswerGenerator
-from .audit import AuditLog
-from .extract import Document, extract
+from .audit import AuditLog, note_fetch
+from .extract import Document
+from .extractor import ExtractError, Extracts, InThread
 from .fetch import Fetcher, FetchError
 from .leaks import redact
 from .metering import Meter
@@ -48,12 +49,16 @@ class SearchService:
         answerer: AnswerGenerator | None,
         audit: AuditLog | None = None,
         renderer: "Renderer | None" = None,
+        extractor: Extracts | None = None,
     ):
         self.provider = provider
         self.fetcher = fetcher
         self.answerer = answerer
         self.audit = audit
         self.renderer = renderer  # JavaScript rendering for /extract and /crawl (BROWSER_URL)
+        # Reads pages in processes that can be stopped (service_context gives one); without it,
+        # in this one, which a hostile page can freeze.
+        self.extractor = extractor or InThread()
         self.limiter = RateLimiter()
         self.meter: Meter | None = None
 
@@ -153,6 +158,17 @@ class SearchService:
         except FetchError as e:
             log.info("fetch failed for %s: %s", redact(url), redact(str(e)))
             return None
-        return await asyncio.to_thread(
-            extract, page, fmt=fmt, advanced=advanced, sanitize=self.fetcher.sanitize
-        )
+        try:
+            doc = await self.extractor.extract(
+                page,
+                fmt=fmt,
+                advanced=advanced,
+                sanitize=self.fetcher.sanitize,
+                agent=policy.name,
+            )
+        except ExtractError as e:
+            log.info("reading failed for %s: %s", redact(page.url), e)
+            note_fetch(page.url, outcome="error", error=str(e))
+            return None
+        doc.note_sanitized()
+        return doc

@@ -44,14 +44,19 @@ def chunk(text: str, max_chars: int = 500) -> list[str]:
     for para in (p.strip() for p in re.split(r"\n\s*\n", text)):
         if not para:
             continue
-        while len(para) > max_chars:  # hard-wrap oversized paragraphs at a word boundary
-            cut = para.rfind(" ", 0, max_chars)
-            cut = cut if cut > 0 else max_chars
+        at = 0  # rather than cutting `para` shorter each time, which copies the rest of it
+        while len(para) - at > max_chars:  # hard-wrap oversized paragraphs at a word boundary
+            cut = para.rfind(" ", at, at + max_chars)
+            cut = cut if cut > at else at + max_chars
             if current:
                 chunks.append(current)
                 current = ""
-            chunks.append(para[:cut].strip())
-            para = para[cut:].strip()
+            if piece := para[at:cut].strip():
+                chunks.append(piece)
+            at = cut
+            while at < len(para) and para[at].isspace():
+                at += 1
+        para = para[at:]
         if current and len(current) + len(para) + 2 > max_chars:
             chunks.append(current)
             current = para

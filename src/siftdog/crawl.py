@@ -117,12 +117,11 @@ class _UrlFilter:
         self, urls: list[str], allow: Callable[[str], bool] | None = None
     ) -> list[str]:
         """The URLs the filters (and `allow`, the key's domain policy) let through. Patterns are
-        matched in a worker thread; one call at a time, as `traverse` awaits each."""
-        if not urls:
-            return []
-        if self._patterns:
-            return await asyncio.to_thread(self._allowed, urls, allow)
-        return self._allowed(urls, allow)
+        matched in a worker thread, as are many URLs; one call at a time, as `traverse` awaits
+        each."""
+        if len(urls) <= 100 and not self._patterns:
+            return self._allowed(urls, allow)
+        return await asyncio.to_thread(self._allowed, urls, allow)
 
     def _allowed(self, urls: list[str], allow: Callable[[str], bool] | None) -> list[str]:
         return [u for u in urls if self._allows(u) and (allow is None or allow(u))]
@@ -243,10 +242,10 @@ async def _fetch_doc(
 ) -> Document | FetchError:
     try:
         page = await fetcher.fetch(url, allow=allow, agent=agent)
-    except FetchError as e:
+        if read is not None:
+            return await read(page)
+    except FetchError as e:  # ExtractError too
         return e
-    if read is not None:
-        return await read(page)
     return await asyncio.to_thread(
         extract, page, fmt=fmt, advanced=advanced, sanitize=fetcher.sanitize
     )

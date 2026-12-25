@@ -17,6 +17,10 @@ from .fetch import Page
 from .leaks import redact
 from .sanitize import Report, count_suspicious, parse_html, strip_hidden_html, strip_invisible
 
+# Of each kind, from one page: /crawl and /map check every link against the key's rules, and a page
+# can hold hundreds of thousands.
+MAX_LINKS = 10_000
+
 
 @dataclass
 class Document:
@@ -119,7 +123,7 @@ def _images_and_links(url: str, html: str) -> tuple[list[str], list[str]]:
         if href and not href.startswith(("mailto:", "javascript:", "tel:", "#"))
     )
     links = [u for u in links if u and u.startswith(("http://", "https://"))]
-    return [u for u in images if u], links
+    return [u for u in images if u][:MAX_LINKS], links[:MAX_LINKS]
 
 
 def _join(base: str, ref: str, *, fragment: bool = True) -> str | None:

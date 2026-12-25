@@ -805,11 +805,16 @@ Environment variables (see `.env.example`): `KEY_STORE`, `API_KEYS`, `ALLOW_NO_A
 `SEARCH_PROVIDERS`, `SEARXNG_URL`, `BRAVE_API_KEY`, `EXA_API_KEY`, `MOJEEK_API_KEY`,
 `PARALLEL_API_KEY`, `TAVILY_API_KEY`, `SANITIZE_CONTENT`, `ANSWER_ENABLED`,
 `ANSWER_MODEL`, `ANSWER_EFFORT`, `FETCH_TIMEOUT`, `FETCH_CONCURRENCY`, `FETCH_MAX_BYTES`,
-`ALLOW_PRIVATE_NETWORKS`, `CRAWL_MAX_LIMIT`, `BROWSER_URL`, `RENDER_TIMEOUT`,
+`EXTRACT_TIMEOUT`, `ALLOW_PRIVATE_NETWORKS`, `CRAWL_MAX_LIMIT`, `BROWSER_URL`, `RENDER_TIMEOUT`,
 `RENDER_CONCURRENCY`, `RENDER_MAX_REQUESTS`, `RENDER_BUDGET`, `MCP_ALLOWED_HOSTS`, `MCP_STATELESS`.
 
 `FETCH_CONCURRENCY` (10) is how many pages one agent fetches at once, so an agent reading slow sites
 holds up itself rather than the others. All agents together fetch at most four times as many.
+
+`EXTRACT_TIMEOUT` (30) is how many seconds turning one page into text may take. Pages are read in
+separate processes (up to four, of up to 2 GB each on Linux), so one that takes too long or too much memory
+fails by itself, and the server carries on. Megabytes of plain text can take that long too: raise it to read
+such pages.
 
 `MCP_ALLOWED_HOSTS` lists the hostnames the `/mcp` endpoint answers besides `localhost`, for
 example `search.example.com,search.example.com:*`. Requests addressed to any other host get

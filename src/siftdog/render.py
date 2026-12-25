@@ -122,10 +122,13 @@ _READ = """(() => {
 _READ_TRIES = 3  # a page may be moving to another as it is read
 _SCRIPT = re.compile(r"<script\b", re.IGNORECASE)
 _HTML_TYPES = ("text/html", "application/xhtml+xml", "")  # "" is read as HTML by Fetcher too
-# A module's import (or re-export) of an address relative to its own.
-_RELATIVE_IMPORT = re.compile(
-    rb"""(?<![\w$.])(?:import|export)\b[\w\s{},*$]{0,2000}?["']\.{0,2}/"""
-)
+# A module's import (or re-export) of an address relative to its own, in two steps: each stretch of
+# what can stand between the word and the address, with the start of an address after it if there is
+# one, then the word in that stretch. In one step, a file of "import import import ..." took
+# seconds, during which the server answered nobody.
+_BEFORE_ADDRESS = re.compile(rb"""[\w\s{},*$]++(?P<relative>["']\.{0,2}/)?""")
+_IMPORT = re.compile(rb"(?<![\w$.])(?:import|export)\b")
+_IMPORT_LENGTH = 2010  # bytes from the word to the address
 
 
 class RenderError(Exception):
@@ -575,7 +578,7 @@ class Renderer:
             elif (
                 resource.redirected
                 and request.resource_type == "script"
-                and _RELATIVE_IMPORT.search(resource.body)
+                and _imports_relative(resource.body)
             ):
                 load.modules[resource.url] = resource
                 await _fulfill(route, _module_at(resource))
@@ -763,6 +766,14 @@ def _same_address(ours: str, browsers: str) -> bool:
         return quote(urldefrag(url)[0], safe="%/:?#[]@!$&()*+,;=~")
 
     return spelled(ours) == spelled(browsers)
+
+
+def _imports_relative(script: bytes) -> bool:
+    return any(
+        _IMPORT.search(script, max(m.start(), m.start("relative") - _IMPORT_LENGTH), m.end())
+        for m in _BEFORE_ADDRESS.finditer(script)
+        if m["relative"]
+    )
 
 
 def _module_at(module: Resource) -> Resource:
