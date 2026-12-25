@@ -20,6 +20,8 @@ Texts = Annotated[list[str], FailFast(), Field(max_length=10_000)]
 # Where a page's text came from in the end, when its address led elsewhere: for the MCP tools, which
 # show it. Not part of the REST answer, whose fields are Tavily's.
 ReadFrom = Annotated[str | None, Field(exclude=True)]
+# Where to read on in a page that was cut, and how long its text is: for the MCP tools too.
+NextChar = Annotated[int | None, Field(exclude=True)]
 
 
 class ApiRequest(BaseModel):
@@ -61,6 +63,9 @@ class SearchResponse(BaseModel):
     answer: str | None = None
     images: list[str] = Field(default_factory=list)
     results: list[SearchResult]
+    # Siftdog's own field, not Tavily's: SearXNG engines that failed while others answered, each as
+    # "name (reason)". The results may be incomplete.
+    failed_engines: list[str] = Field(default_factory=list)
     response_time: float
 
 
@@ -80,6 +85,8 @@ class ExtractResult(BaseModel):
     raw_content: str
     images: list[str] = Field(default_factory=list)
     read_from: ReadFrom = None
+    next_char: NextChar = None
+    total_chars: NextChar = None
 
 
 class FailedResult(BaseModel):

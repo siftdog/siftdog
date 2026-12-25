@@ -306,10 +306,16 @@ def returned(url: str, text: str, raw_text: str | None = None) -> dict[str, str]
     return entry
 
 
-def note_truncated(entry: dict[str, str | int], max_chars: int, shown: str) -> None:
-    """Add to a `returned` entry that the caller got the page cut to `max_chars` (MCP tools'
-    limit): `truncated_sha256` is the hash of the text it got, `sha256` still the whole page's."""
-    entry["truncated_at"] = max_chars
+def note_truncated(
+    entry: dict[str, str | int], max_chars: int | None, shown: str, start_char: int = 0
+) -> None:
+    """Add to a `returned` entry that the caller got a part of the page: from `start_char`, and cut
+    to `max_chars` (MCP tools' limit; None if the part went on to the end). `truncated_sha256` is
+    the hash of the text it got, `sha256` still the whole page's."""
+    if start_char:
+        entry["start_char"] = start_char
+    if max_chars is not None:
+        entry["truncated_at"] = max_chars
     entry["truncated_sha256"] = _sha256(shown)
 
 

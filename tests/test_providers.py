@@ -11,7 +11,7 @@ from siftdog.app import create_app
 from siftdog.config import Settings
 from siftdog.fetch import Fetcher
 from siftdog.models import SearchRequest
-from siftdog.providers import ProviderError, SearxngProvider
+from siftdog.providers import FallbackProvider, ProviderError, SearxngProvider
 from siftdog.search import SearchService
 
 BLOCKED = [["brave", "Suspended: too many requests"], ["duckduckgo", "Suspended: access denied"]]
@@ -50,6 +50,7 @@ async def test_partial_failure_returns_results_and_logs(caplog):
     with caplog.at_level(logging.WARNING, logger="siftdog.providers"):
         hits = await search(provider, query="private-query-text")
     assert len(hits) == 6
+    assert hits.failed_engines == ["brave (Suspended: too many requests)"]
     assert "brave (Suspended: too many requests)" in caplog.text
     assert "private-query-text" not in caplog.text  # engines only; user queries stay out of logs
 
@@ -101,6 +102,20 @@ def test_search_endpoint_returns_502_when_engines_fail():
         resp = client.post("/search", json={"query": "q"})
     assert resp.status_code == 502
     assert "failing engines: brave (Suspended: too many requests)" in resp.json()["detail"]["error"]
+
+
+def test_search_endpoint_names_the_engines_that_failed():
+    settings = Settings(allow_private_networks=True, _env_file=None)
+    some = {"results": [result(i) for i in range(12)], "unresponsive_engines": BLOCKED[:1]}
+    fetcher = Fetcher(httpx.AsyncClient(transport=mock_transport()), settings)
+    for provider, failed in (
+        (searxng({1: some}), ["brave (Suspended: too many requests)"]),
+        (FallbackProvider([searxng({1: some})]), ["brave (Suspended: too many requests)"]),
+        (searxng({1: {**some, "unresponsive_engines": []}}), []),
+    ):
+        with TestClient(create_app(settings, SearchService(provider, fetcher, None))) as client:
+            body = client.post("/search", json={"query": "q"}).json()
+        assert body["results"] and body["failed_engines"] == failed
 
 
 def searxng_service(handler) -> SearchService:

@@ -15,7 +15,7 @@ from .leaks import redact
 from .metering import Meter
 from .models import SearchRequest, SearchResult
 from .policy import UNRESTRICTED, Policy, RateLimiter, domain_in, host_of, request_domains
-from .providers import Hit, ProviderError, SearchProvider
+from .providers import Hit, Hits, ProviderError, SearchProvider
 from .rank import bm25_scores, combine_scores
 from .sanitize import clean_text
 
@@ -63,8 +63,13 @@ class SearchService:
         self.meter: Meter | None = None
 
     async def search(
-        self, req: SearchRequest, policy: Policy = UNRESTRICTED
+        self,
+        req: SearchRequest,
+        policy: Policy = UNRESTRICTED,
+        failed_engines: list[str] | None = None,
     ) -> tuple[list[SearchResult], list[str]]:
+        """The results and the images. Engines that failed while others answered are added to
+        `failed_engines`: without them the results may be incomplete."""
         include = request_domains(req.include_domains)
         exclude = request_domains(req.exclude_domains)
         if req.include_domains and not include:
@@ -84,6 +89,8 @@ class SearchService:
                 include_domains=include,
                 exclude_domains=exclude,
             )
+            if failed_engines is not None and isinstance(hits, Hits):
+                failed_engines += hits.failed_engines
             # Providers restrict domains natively or with site: operators; filter again regardless.
             if include:
                 hits = [h for h in hits if domain_matches(h.url, include)]

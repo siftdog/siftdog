@@ -226,6 +226,10 @@ claude mcp add --transport http siftdog http://localhost:8000/mcp \
 ```
 
 Tool calls get the policy of the key that opened the connection, and appear in the audit log.
+The tools cut each page at `max_chars` characters (4,000 unless the agent asks for more, up to
+50,000). After a page that was cut, `siftdog_extract` and `siftdog_crawl` say how long it is and which
+`start_char` to give `siftdog_extract` to read on. Each part is a new request: the page is fetched
+again, and counts towards the key's limits.
 
 **Or run it locally over stdio** with [uv](https://docs.astral.sh/uv/), no server needed.
 `SEARXNG_URL` (or a search API key) is only needed for `siftdog_search`:
@@ -488,6 +492,14 @@ allows only on localhost (or with `ALLOW_NO_AUTH=true`).
 | `/crawl`   | Crawl a site and return page content | `url`, `max_depth`, `max_breadth`, `limit`, `select_paths`, `exclude_paths`, `select_domains`, `exclude_domains`, `allow_external`, `format`, `render_js` |
 | `/map`     | List a site's URLs without content | same traversal parameters as `/crawl` |
 
+Besides web pages, Siftdog reads plain text, XML, JSON, Markdown and YAML files. Plain text, JSON,
+Markdown and YAML come back as they are written, without a title or links. Other types, such as PDFs
+and images, are refused.
+
+When some of SearXNG's engines fail and others answer, `/search` returns what was found, and
+`failed_engines`, an extra field, lists the ones that failed, with the reason: the results may be
+incomplete. The MCP tool says so too.
+
 When the page `/crawl` or `/map` starts from can't be read, `results` is empty and
 `failed_results`, an extra field shaped like `/extract`'s, says why.
 
@@ -642,7 +654,8 @@ is on by default and writes to stdout; set `AUDIT_LOG` to a file path to write t
   Hash a saved response to match it to its record, or to show what an agent was given after
   the page has changed. MCP tools show at most `max_chars` of each page; `sha256` covers the
   full text, and a page that was cut also has `truncated_at` (the limit) and `truncated_sha256`,
-  the hash of the text the tool returned. `/map` returns no page text, so its `results` are
+  the hash of the text the tool returned. A page read from further on has `start_char`, where that
+  text began. `/map` returns no page text, so its `results` are
   plain URLs.
 - `fetches` lists every page the server requested for the call, with `final_url` after
   redirects and `outcome` `ok`, `blocked` or `error`.
@@ -655,7 +668,8 @@ is on by default and writes to stdout; set `AUDIT_LOG` to a file path to write t
   (another method than GET, the key's domain rules, a private address, a limit). `outcome` is
   `error`, with `error`, when the browser couldn't render the page; its HTML's text is returned.
 - Search records include the query and the effective `include_domains` / `exclude_domains`;
-  set `AUDIT_LOG_QUERIES=false` to leave query text out.
+  set `AUDIT_LOG_QUERIES=false` to leave query text out. `failed_engines` lists SearXNG's engines
+  that failed while others answered.
 - Refused requests are recorded too: `outcome: "refused"` with the status (`401`, `403`,
   `429`) and reason. Requests with a missing or invalid key are logged with `key: null`; with
   an expired key, `key` and `key_id` name it.
@@ -732,7 +746,7 @@ in 25 ways: 23 of them never got it through, and the two that use a stylesheet m
 150).
 
 Limits: styles from stylesheets (`class="hidden"`), article text that a nearly empty page keeps in
-its structured data, text coloured like the background of another
+its structured data, comments and HTML inside a Markdown file (it's returned as written), text coloured like the background of another
 element and content a page's scripts change aren't detected, and neither is an instruction in
 plain sight. Scripts' changes are seen on pages that are [rendered](#javascript-rendering), which
 are checked as their scripts leave them. Text is kept where a style is also how pages show things: boxes a carousel has moved a few

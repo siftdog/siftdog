@@ -14,7 +14,7 @@ with warnings.catch_warnings():
     import trafilatura
 
 from .audit import note_sanitized
-from .fetch import Page
+from .fetch import Page, is_plain
 from .leaks import redact
 from .sanitize import Report, count_suspicious, parse_html, strip_hidden_html, strip_invisible
 
@@ -59,7 +59,7 @@ def extract(
     page twice (from its HTML, then rendered) to note only the reading it returns."""
     report = Report()
     html = page.html
-    if sanitize and page.content_type != "text/plain":
+    if sanitize and not is_plain(page.content_type):
         html, report.hidden_elements = strip_hidden_html(html)
     doc = _extract(page, html, fmt=fmt, advanced=advanced)
     if sanitize:
@@ -75,7 +75,7 @@ def extract(
 
 
 def _extract(page: Page, html: str, *, fmt: str, advanced: bool) -> Document:
-    if page.content_type == "text/plain":
+    if is_plain(page.content_type):
         return Document(url=page.url, title="", content=html.strip())
 
     url = redact(page.url)  # trafilatura logs it when a page has no content

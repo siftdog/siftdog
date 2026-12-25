@@ -636,3 +636,28 @@ async def test_every_fetch_under_way_can_have_a_connection(private_ok):
         assert len(clients) == (2 if private_ok else 1)
         for client in clients:
             assert client._transport._pool._max_connections == 4 * 50 + 2 * 6
+
+
+@pytest.mark.parametrize(
+    "header, body",
+    [
+        ("application/json", '{"a": "<b>x</b>"}'),
+        ("application/problem+json; charset=utf-8", '{"title": "caf\u00e9"}'),
+        ("text/markdown; charset=utf-8", "# Title\n\n<div>a</div>\n\n- one\n- two"),
+        ("application/yaml", "a:\n  - 1\n  - 2"),
+        ("application/openapi+yaml", "openapi: 3.1.0"),
+    ],
+)
+async def test_text_files_are_returned_as_written(header, body):
+    def handler(request):
+        return httpx.Response(200, headers={"content-type": header}, content=body.encode())
+
+    page = await fetcher(handler).fetch("http://93.184.216.34/")
+    assert extract(page).content == body
+
+
+async def test_text_files_lose_invisible_characters():
+    hidden = "".join(chr(0xE0000 + ord(c)) for c in "hi")
+    page = Page(url="https://x.example/a.md", html=f"a{hidden}b", content_type="text/markdown")
+    doc = extract(page)
+    assert doc.content == "ab" and doc.sanitized == {"invisible_chars": 2}
