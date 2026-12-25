@@ -173,3 +173,8 @@ configs:
         - name: mojeek # independent index
           disabled: false
           inactive: false
+        # Of the news engines on by default, only this one and reuters can filter by date, so news searches
+        # with a time_range depend on it. SearXNG contacts it over HTTP/3, and Bing dropped most of those
+        # connections when they came from a Docker container; HTTP/2 works.
+        - name: bing news
+          enable_http3: false
