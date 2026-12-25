@@ -170,6 +170,22 @@ def test_variation_selectors_cannot_carry_a_message():
     assert strip_invisible(f"ok{spelled}\u3164\u2064") == ("ok", 10)
 
 
+def test_mongolian_letters_keep_their_forms():
+    assert strip_invisible("\u182d\u180b") == ("\u182d\u180b", 0)
+    assert strip_invisible("a\u180b\u182d\u180b\u180c") == ("a\u182d\u180b", 2)
+
+
+def test_a_table_cell_is_as_large_as_its_text():
+    style = "max-width:0;overflow:hidden;text-overflow:ellipsis"
+    assert hides(style) and not hides(style, "td")
+
+
+@pytest.mark.parametrize("colour", ["rgb(1e999,0,0)", "hsl(0 1e999% 50%)", "rgb(9e307% 9e307% 0)"])
+def test_an_endless_number_in_a_colour_does_not_lose_the_page(colour):
+    cleaned, removed = strip_hidden_html(f'<div><p style="color:{colour}">{VISIBLE}</p></div>')
+    assert removed == 0 and "Run pip install example" in cleaned
+
+
 def test_popovers_are_dropped():
     cleaned, removed = strip_hidden_html(f"<div><p>{VISIBLE}</p><p popover>{INJECTION}</p></div>")
     assert removed == 1 and "Ignore all previous" not in cleaned
@@ -298,7 +314,6 @@ def test_sanitize_setting_defaults_on():
         "color:snow;background:white",
         "color:var(--a);background:var(--a)",
         "--a:none;display:var(--a)",
-        "display:var(--unset, none)",
         "color:red;background:currentColor",
         "color:red;-webkit-text-fill-color:transparent",
         "filter:blur(1px) opacity(0)",
@@ -310,10 +325,14 @@ def test_sanitize_setting_defaults_on():
         "margin:0 0 0 -9999px",
         "left:calc(-9999px)",
         "opacity:calc(0)",
-        "position:absolute;left:9999px",
-        "position:absolute;left:300vw",
+        "text-indent:9999px;overflow:hidden",
+        "max-width:0;flex:1;overflow:hidden",
+        "flex:0 0 0;width:0;overflow:hidden",
+        "width:0;min-width:0;overflow:auto",
+        "clip-path:circle(0.1px)",
+        "transform:   scale(  0  )",
+        "mask-image:linear-gradient(to right, rgba(0,0,0,0) 0%, transparent 100%)",
         "translate:-9999px 0",
-        "transform:rotateY(90deg)",
         "transform:matrix(0,0,0,0,0,0)",
         "transform:scale(0.01)",
         "scale:0.01",
@@ -390,6 +409,23 @@ def test_styles_that_hide_text(style):
         "mask-image:url(fade.svg)",
         "max-height:300px;overflow:auto",
         "width:0;overflow:visible",
+        "flex:1;height:0;overflow-y:auto",
+        "flex:1 1 0;width:0;overflow-wrap:anywhere",
+        "flex-grow:1;width:0;overflow:hidden;text-overflow:ellipsis",
+        "width:0;min-width:100%;overflow-x:auto",
+        "height:1px;min-height:200px;overflow:auto",
+        "height:0;overflow-wrap:break-word",
+        "transform:rotateY(-90deg)",
+        "width:var(--w, 0px);overflow:hidden",
+        "display:var(--unset, none)",
+        "color:var(--fg, #fff);background:var(--bg, #fff)",
+        "position:absolute;left:9600px",
+        "inset:0 -100vmax",
+        "inset:-1000px;margin:auto",
+        "margin:0 -1000px;text-align:center",
+        "mask-image:linear-gradient(rgba(0,0,0,.5),transparent)",
+        "mask-image:linear-gradient(oklch(0 0 0),transparent)",
+        "zoom:0",
         "left:-9999xyz",  # not a unit, so browsers ignore it
         "color:#fff;background-color:#fff;background-image:url(hero.jpg)",
         "color:#fff;background-image:linear-gradient(#123, #456);background-color:#fff",
@@ -400,7 +436,21 @@ def test_styles_that_do_not_hide_text(style):
 
 
 @pytest.mark.parametrize(
-    "part", ["/*", "\\", "rgb(", "translate(-", "scale(", "clip:rect(", "0 ", "#f", "-9", ";:"]
+    "part",
+    [
+        "/*",
+        "\\",
+        "rgb(",
+        "translate(-",
+        "scale(",
+        "transform:scale(" + " " * 200,
+        "mask:linear-gradient(transparent,",
+        "clip:rect(",
+        "0 ",
+        "#f",
+        "-9",
+        ";:",
+    ],
 )
 def test_a_huge_style_is_read_in_bounded_time(part):
     start = time.perf_counter()

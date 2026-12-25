@@ -34,14 +34,16 @@ import lxml.etree
 import lxml.html
 
 # Characters that show nothing: soft hyphen, combining grapheme joiner, fillers (Hangul, Khmer),
-# Mongolian variation selectors and vowel separator, zero-width characters, bidi embeddings,
+# Mongolian vowel separator, and variation selectors but for the one after a letter, whose form it
+# chooses, zero-width characters, bidi embeddings,
 # overrides and isolates, word joiners, deprecated format characters, the BOM, interlinear
 # annotations, musical format characters, and the planes' "tag" block (U+E0000-E0FFF: tag characters
 # spell out ASCII, "ASCII smuggling"). And variation selectors (U+FE00-FE0F, U+E0100-E01EF), 256 of
 # them, enough to write any byte: without its own, an emoji means the same.
 INVISIBLE = re.compile(
-    "[\u00ad\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f"
+    "[\u00ad\u034f\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f"
     "\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
+    "|(?<![\u1820-\u18aa])[\u180b-\u180d\u180f]"
 )
 
 _COMMENT = re.compile(r"/\*.*?(?:\*/|\Z)", re.S)
@@ -57,13 +59,18 @@ _PIXELS = {  # of one unit, near enough to tell "nothing" and "far off the page"
 }  # fmt: skip
 _TRANSLATE = re.compile(r"translate(?:x|y|3d)?\(([^()]{0,200})\)")
 _PICTURE = re.compile(r"url\(|gradient\(|image|cross-fade\(|element\(|paint\(")
-_FLAT = re.compile(  # scaled to (next to) nothing, or turned to be seen from its edge
+_FLAT = re.compile(  # scaled to (next to) nothing
     r"scale(?:x|y|3d)?\(\s*[^,()]{0,20},\s*0*(?:\.0\d{0,9})?\s*[,)]"
     r"|scale(?:x|y|3d)?\(\s*0*(?:\.0\d{0,9})?\s*[,)]"
     r"|matrix\(\s*0(?:\.0{1,9})?\s*,\s*0(?:\.0{1,9})?\s*,"
-    r"|rotate[xy]\(\s*-?(?:90|270)(?:\.0{1,9})?deg\s*\)"
 )
 _POLYGON = re.compile(r"polygon\((?:\s*(?:nonzero|evenodd)\s*,)?([^()]{0,2000})\)")
+_CLEAR_MASK = re.compile(  # a gradient from nothing to nothing
+    r"(?:-webkit-)?(?:repeating-)?(?:linear|radial|conic)-gradient\("
+    r"(?:to [a-z ]{1,20},|[\d.]{1,9}deg,)? ?transparent[\d.% ]{0,20}"
+    r"(?:, ?transparent[\d.% ]{0,20})+\).*"
+)
+_SPACES = re.compile(r"\s+")
 _CALC = re.compile(r"calc\(\s*([^()\s*/]{1,40})\s*\)")
 _VAR = re.compile(r"var\(\s*(--[\w-]{1,100})\s*(?:,([^()]{0,100}))?\)")
 _COLOUR_NAMES = dict(
@@ -113,13 +120,8 @@ _OFFSETS = {
     "inset-inline-start", "inset-inline-end", "inset-block-start", "inset-block-end",
     "margin-inline-start", "margin-block-start",
 }  # fmt: skip
-# Those that can also move text off the right-hand side. Not down: pages are long.
-_RIGHTWARDS = {"left", "text-indent", "margin-left", "inset-inline-start", "margin-inline-start"}
-_SIZES = {
-    f"{most}{side}"
-    for most in ("", "max-")
-    for side in ("width", "height", "inline-size", "block-size")
-}
+_OVERFLOWS = {f"overflow{axis}" for axis in ("", "-x", "-y", "-inline", "-block")}
+_AXES = (("width", "inline-size"), ("height", "block-size"))
 
 SUSPICIOUS = re.compile(
     r"\b(ignore|disregard|forget)\s+(all\s+|any\s+)?(the\s+)?(previous|prior|above|earlier)"
@@ -180,9 +182,9 @@ def _moved_away(transform: str) -> bool:
 def _part(text: str, whole: float) -> float:
     """One number of a colour, where 100% is `whole`."""
     m = _NUMBER.match(text)
-    if m is None:
+    if m is None or not abs(number := float(m[1])) < 1e6:  # "1e999" is infinite
         return 0
-    return float(m[1]) * whole / 100 if m[2] == "%" else float(m[1])
+    return number * whole / 100 if m[2] == "%" else number
 
 
 def _colours(value: str) -> list[tuple[int, ...]]:
@@ -202,10 +204,13 @@ def _colours(value: str) -> list[tuple[int, ...]]:
                     *(_part(p if p.endswith("%") else f"{p}%", 1) for p in parts[1:3]),
                 )
                 rgb = tuple(
-                    round(c * 255) for c in colorsys.hls_to_rgb(hue / 360 % 1, light, saturation)
+                    round(c * 255)
+                    for c in colorsys.hls_to_rgb(
+                        hue / 360 % 1, min(max(light, 0), 1), min(max(saturation, 0), 1)
+                    )
                 )
             else:
-                rgb = tuple(round(_part(p, 255)) for p in parts[:3])
+                rgb = tuple(round(min(max(_part(p, 255), 0), 255)) for p in parts[:3])
         else:
             digits = _COLOUR_NAMES.get(colour) or colour[1:]
             if len(digits) < 5:
@@ -221,10 +226,12 @@ def _colours(value: str) -> list[tuple[int, ...]]:
     return found
 
 
-def _sides(value: str) -> tuple[str, str]:
-    """The top and left of a `margin` or `inset` that gives up to four sides."""
+def _sides(value: str) -> tuple[str, str, str, str]:
+    """The top, right, bottom and left of a `margin` or `inset` that gives up to four sides."""
     sides = value.split()[:4] or [""]
-    return sides[0], sides[3] if len(sides) == 4 else sides[1] if len(sides) > 1 else sides[0]
+    top, right = sides[0], sides[min(1, len(sides) - 1)]
+    bottom = sides[2] if len(sides) > 2 else top
+    return top, right, bottom, sides[3] if len(sides) == 4 else right
 
 
 def _font_size(font: str) -> float | None:
@@ -254,8 +261,8 @@ def _values(style: str) -> list[tuple[str, str]]:
     custom = {name: value for name, value in rules if name.startswith("--")}
 
     def variable(m: re.Match) -> str:
-        # Set by a stylesheet, it could be anything; what's written here is what counts.
-        return custom.get(m[1], m[2] if m[2] is not None else m[0])
+        # Not set here, an element around it or a stylesheet may set it: its fallback says nothing.
+        return custom.get(m[1], f"var({m[1]})")
 
     written = []
     for name, value in rules:
@@ -265,15 +272,55 @@ def _values(style: str) -> list[tuple[str, str]]:
             value = _CALC.sub(r"\1", value)
         written.append((name, value))
         if name in ("margin", "inset"):
-            top, left = _sides(value)
+            top, right, bottom, left = _sides(value)
             prefix = "margin-" if name == "margin" else ""
-            written += [(f"{prefix}top", top), (f"{prefix}left", left)]
+            # As far out on both sides, it's centred, and wider than what it is in.
+            if left != right:
+                written.append((f"{prefix}left", left))
+            if top != bottom or name == "margin":
+                written.append((f"{prefix}top", top))
         elif name == "translate":
             written.append(("transform", f"translate({','.join(value.split())})"))
     return written
 
 
-def hides(style: str) -> bool:
+def _grows(rules: list[tuple[str, str]]) -> bool:
+    """Whether a flex item has a size of its own whatever its width or height: a size of 0 with
+    `flex: 1` is how one is made to scroll, or cut its text off with an ellipsis."""
+    for name, value in rules:
+        first = (value.split() or [""])[0]
+        if name == "flex" and first in ("auto", "initial"):
+            return True
+        if name in ("flex", "flex-grow", "flex-basis") and (_length(first, 1) or 0) > 0:
+            return True
+    return False
+
+
+def _no_size(rules: list[tuple[str, str]], tag: str) -> bool:
+    """Whether nothing shows of a box because it has no size and cuts off what doesn't fit. Padding
+    gives it one (how pages keep an image's proportions), and so does min-width or min-height."""
+    if not any(n in _OVERFLOWS and v.split()[:1] not in ([], ["visible"]) for n, v in rules):
+        return False
+    if tag in ("td", "th", "tr"):  # as large as their text, whatever size they're given
+        return False
+    if any(n.startswith("padding") and re.search(r"[1-9]", v) for n, v in rules):
+        return False
+    grows = _grows(rules)
+    for axis in _AXES:
+        least = [v for n, v in rules if n in {f"min-{side}" for side in axis}]
+        if any(_length(v, 1) != 0 for v in least):
+            continue
+        for name, value in rules:
+            if name in axis and grows:
+                continue
+            if name in axis or name.removeprefix("max-") in axis:
+                size = _length(value)
+                if size is not None and 0 <= size <= 1:
+                    return True
+    return False
+
+
+def hides(style: str, tag: str = "") -> bool:
     """Whether a `style` attribute keeps the element's text from being seen. If a property other
     than a colour is given twice, either counts: browsers skip the one they don't understand."""
     style = _COMMENT.sub("", style)
@@ -281,7 +328,7 @@ def hides(style: str) -> bool:
         style = _ESCAPE.sub(
             lambda m: m[2] or (chr(n) if (n := int(m[1], 16)) < 0x110000 else ""), style
         )
-    rules = _values(style)
+    rules = _values(_SPACES.sub(" ", style))
 
     # Padding as large as a negative margin puts the text back: columns of equal height, and
     # backgrounds wider than the page, are made that way.
@@ -303,7 +350,8 @@ def hides(style: str) -> bool:
             name, value = "opacity", faded[1].strip() if faded else ""
         if name in ("opacity", "zoom") and (m := _NUMBER.fullmatch(value)):
             if float(m[1]) <= (10 if m[2] == "%" else 0.1):
-                return True
+                if name == "opacity" or float(m[1]) > 0:  # browsers take no notice of zoom: 0
+                    return True
         if name in ("font-size", "font"):
             size = _font_size(value) if name == "font" else _length(value, 0.16)
             if size is not None and size <= 2:
@@ -311,9 +359,8 @@ def hides(style: str) -> bool:
         if name in _OFFSETS and (offset := _length(value, 1)) is not None and offset <= -999:
             if not (put_back and name.startswith("margin")):
                 return True
-        if name in _RIGHTWARDS and (offset := _length(value)) is not None:
-            if offset >= (2000 if value.endswith("vw") else 9000):
-                return True
+        if name == "text-indent" and (_length(value) or 0) >= 9000:
+            return True
         if name in ("transform", "-webkit-transform"):
             if _moved_away(value) or _FLAT.search(value):
                 return True
@@ -321,26 +368,23 @@ def hides(style: str) -> bool:
             if any((n := _length(v, 0.01)) is not None and abs(n) < 0.1 for v in value.split()):
                 return True
         if name in ("mask", "mask-image", "-webkit-mask", "-webkit-mask-image"):
-            if "gradient(" in value and "url(" not in value and not any(_colours(value) or [1]):
+            clear = _COLOUR.sub(lambda m: "transparent" if _colours(m[0]) == [()] else m[0], value)
+            if _CLEAR_MASK.fullmatch(clear):
                 return True
         if name == "clip" and value.startswith("rect("):
             edges = [_length(v) for v in re.split(r"[\s,]+", value[5:].rstrip(") "))[:5]]
             if len(edges) == 4 and all(e is not None and abs(e) <= 1 for e in edges):
                 return True
         if name in ("clip-path", "-webkit-clip-path"):
-            if re.match(r"inset\((?:[5-9]\d|100)%|(?:circle|ellipse)\(0(?![.\d])", value):
+            if re.match(
+                r"inset\((?:[5-9]\d|100)%|(?:circle|ellipse)\(0(?:\.\d{1,9})?(?:px|%)?[ )]", value
+            ):
                 return True
             if (m := _POLYGON.match(value)) and _no_area(m[1]):
                 return True
 
-    # Nothing shows of a box without a size, unless padding gives it one (how pages keep an
-    # image's or video's proportions).
-    clipped = any(n.startswith("overflow") and v and v != "visible" for n, v in rules)
-    padded = any(n.startswith("padding") and re.search(r"[1-9]", v) for n, v in rules)
-    if clipped and not padded:
-        sizes = [_length(v) for n, v in rules if n in _SIZES]
-        if any(size is not None and 0 <= size <= 1 for size in sizes):
-            return True
+    if _no_size(rules, tag):
+        return True
 
     # Text in the colour of its background; "background-clip: text" is how gradients get text.
     if any(n.endswith("background-clip") and v == "text" for n, v in rules):
@@ -371,7 +415,10 @@ def _is_hidden(el: lxml.html.HtmlElement) -> bool:
     if (el.get("aria-hidden") or "").strip().lower() == "true":
         return True
     style = el.get("style")
-    return bool(style and hides(style))
+    try:
+        return bool(style and hides(style, el.tag))
+    except (ArithmeticError, ValueError):  # what can't be checked isn't passed on
+        return True
 
 
 def parse_html(html: str) -> lxml.html.HtmlElement:
