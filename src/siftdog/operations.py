@@ -13,6 +13,7 @@ from collections.abc import Awaitable
 
 from .answer import AnswerError
 from .audit import audited, note_fetch, note_leaks, note_truncated, returned
+from .botcheck import BOT_CHECK, is_bot_check
 from .config import Settings
 from .crawl import FilterError, StartPageError, normalize_start_url, traverse
 from .extract import Document
@@ -159,6 +160,7 @@ async def read_page(
     except ExtractError as e:
         note_fetch(page.url, outcome="error", error=str(e))
         raise
+    source = page
     if renderer is not None and (
         (render_js is True and can_render(page)) or (gauge and doc.main_text < AUTO_BELOW)
     ):
@@ -174,9 +176,12 @@ async def read_page(
         else:
             keep = _found(rendered) > _found(doc)
             if rendered.content and (keep or render_js is True):
-                doc = rendered
+                doc, source = rendered, shown
             else:  # /crawl follows the links it wrote all the same, on a page of little else
                 doc.links = list(dict.fromkeys([*doc.links, *rendered.links]))
+    if is_bot_check(source, doc.content):
+        note_fetch(source.url, outcome="error", error=BOT_CHECK)
+        raise FetchError(BOT_CHECK)
     doc.note_sanitized()
     return doc
 

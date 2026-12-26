@@ -564,6 +564,33 @@ async def test_pages_are_asked_for_as_html():
     assert (await fetcher(handler).fetch("http://93.184.216.34/")).html == "<p>hi</p>"
 
 
+async def test_pages_are_asked_for_as_a_browser_opens_them_under_siftdogs_name():
+    sent = {}
+
+    def handler(request):
+        sent.update(request.headers)
+        if request.url.path == "/":
+            return httpx.Response(302, headers={"location": "https://other.example.org/x"})
+        return httpx.Response(200, html="<p>hi</p>")
+
+    settings = {"allow_private_networks": True}
+    await fetcher(handler, **settings).fetch("https://docs.example.com/")
+    assert sent["host"] == "other.example.org"  # sent on after a redirect too
+    assert sent["user-agent"].startswith("siftdog/")
+    assert sent["accept-language"] == "en-US,en;q=0.9"
+    assert sent["upgrade-insecure-requests"] == "1"
+    assert (sent["sec-fetch-dest"], sent["sec-fetch-mode"]) == ("document", "navigate")
+    assert (sent["sec-fetch-site"], sent["sec-fetch-user"]) == ("none", "?1")
+
+    sent.clear()
+    await fetcher(handler, accept_language="", **settings).fetch("https://docs.example.com/x")
+    assert "accept-language" not in sent
+
+    sent.clear()
+    await fetcher(handler, **settings).fetch_resource("https://docs.example.com/app.js")
+    assert "sec-fetch-dest" not in sent and "accept-language" not in sent  # the browser's own
+
+
 async def test_an_agent_reading_slow_sites_does_not_hold_up_another():
     release = asyncio.Event()
     waiting = []
