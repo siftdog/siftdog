@@ -5,8 +5,9 @@ because a file can be written to take either. Its text gets the checks a plain f
 
 With SANITIZE_CONTENT, text a person looking at the page can't see is left out, as a web page's
 hidden elements are: text drawn with nothing (text rendering mode 3), in white, or under one
-point high. A page with no other text keeps it: a scan's text is a layer drawn with nothing
-over the picture of the page, put there by the program that recognized it.
+point high. White text is kept where a dark shape was filled under it: a title on a coloured
+band, a table's dark header row. A page with no other text keeps it: a scan's text is a layer
+drawn with nothing over the picture of the page, put there by the program that recognized it.
 """
 
 import io
@@ -26,7 +27,13 @@ MAGIC = b"%PDF-"
 MAX_PAGES = 2000
 TINY = 1.0  # points
 WHITE = 0.99
+DARK = 0.8  # white text shows on what is this light or darker
+NARROW = 0.25  # of its font's size: no narrower are a text's letters, one with another
 _SHOWS = (b"Tj", b"TJ", b"'", b'"')
+# Operators that draw a shape's outline, and those that end one: some of them fill it.
+_PATH = (b"m", b"l", b"c", b"v", b"y", b"re")
+_FILLS = (b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*")
+_PAINTS = (*_FILLS, b"S", b"s", b"n")
 # Colour spaces whose numbers aren't amounts of light (see `_inks`).
 _INK_SPACES = ("/Separation", "/DeviceN", "/Indexed", "/Pattern", "/Lab", "/DeviceCMYK")
 
@@ -105,14 +112,18 @@ def _tidy(text: str) -> str:
 
 
 class _Shown:
-    """Called by pypdf before each operator of a page: follows how text is being drawn, and
-    empties what is drawn unseen before pypdf reads it."""
+    """Called by pypdf before each operator of a page: follows how text is being drawn and what
+    was painted under it, and empties what is drawn unseen before pypdf reads it."""
 
     def __init__(self, inks: frozenset[str] = frozenset()) -> None:
         self.hidden = 0
         self._inks = inks  # see `_inks`
-        self._state = {"mode": 0, "white": False, "size": 12.0, "inks": False}
+        # `light`: how light what is filled is, 0 (black) to 1 (white); None when it can't be told.
+        self._state: dict[str, Any] = {"mode": 0, "light": 0.0, "size": 12.0, "inks": False}
         self._saved: list[dict[str, Any]] = []
+        self._path: list[tuple[float, float]] = []  # the corners of the shape being drawn
+        # What was filled so far, in order: left, bottom, right, top, and how light.
+        self._fills: list[tuple[float, float, float, float, float | None]] = []
 
     def __call__(self, operator: bytes, operands: list[Any], cm: Any, tm: Any) -> None:
         state = self._state
@@ -129,26 +140,73 @@ class _Shown:
             elif operator == b"cs":
                 name = str(operands[0])
                 state["inks"] = name in self._inks or name in _INK_SPACES
+                state["light"] = None if state["inks"] else 0.0  # a colour space starts at black
             elif operator in (b"g", b"rg", b"sc", b"scn"):
                 if operator in (b"g", b"rg"):  # they choose grey, or red, green and blue
                     state["inks"] = False
                 numbers = [float(n) for n in operands if isinstance(n, int | float)]
                 # One number is a grey and three are red, green and blue; four are inks.
-                light = len(numbers) in (1, 3) and min(numbers) >= WHITE
-                state["white"] = light and not state["inks"]
+                told = len(numbers) in (1, 3) and not state["inks"]
+                state["light"] = min(numbers) if told else None
             elif operator == b"k":
-                state["white"] = max(float(n) for n in operands[:4]) <= 1 - WHITE
-            elif operator in _SHOWS and operands and self._unseen(cm, tm):
+                state["light"] = 1 - max(float(n) for n in operands[:4])
+            elif operator in _PATH:
+                numbers = [float(n) for n in operands]
+                if operator == b"re":
+                    x, y, w, h = numbers[:4]
+                    numbers = [x, y, x + w, y, x, y + h, x + w, y + h]
+                pairs = zip(numbers[::2], numbers[1::2], strict=False)
+                self._path += [_at(cm, x, y) for x, y in pairs]
+            elif operator in _PAINTS:
+                if operator in _FILLS and self._path:
+                    xs, ys = zip(*self._path, strict=True)
+                    self._fills.append((min(xs), min(ys), max(xs), max(ys), state["light"]))
+                self._path = []
+            elif operator in _SHOWS and operands and self._unseen(cm, tm, operands):
                 if _empty(operands):
                     self.hidden += 1
         except (ValueError, TypeError, IndexError):
             pass  # an operator without its numbers: pypdf decides what it means
 
-    def _unseen(self, cm: Sequence[float], tm: Sequence[float]) -> bool:
+    def _unseen(self, cm: Sequence[float], tm: Sequence[float], operands: list[Any]) -> bool:
         state = self._state
-        if state["mode"] == 3 or state["white"]:
+        if state["mode"] == 3:
             return True
+        if state["light"] is not None and state["light"] >= WHITE:
+            return self._behind(cm, tm, _length(operands)) > DARK
         return state["size"] * _scale(cm) * _scale(tm) < TINY
+
+    def _behind(self, cm: Sequence[float], tm: Sequence[float], letters: int) -> float:
+        """How light the page is where text is about to be drawn: the last shape filled under
+        its start, or the paper. A shape whose colour can't be told counts as white, as a
+        picture does, and so does one the text is larger than, by a low guess of its size: white
+        text is only kept where something dark is known to be under it."""
+        size = self._state["size"]
+        try:
+            # Where the text starts, about where it ends, and half its height above the start.
+            corners = [(0.0, 0.0), (letters * size * NARROW, 0.0), (0.0, size / 2)]
+            points = [_at(cm, *_at(tm, x, y)) for x, y in corners]
+        except (ValueError, TypeError, IndexError):
+            return 1.0
+        x, y = points[0]
+        for left, bottom, right, top, light in reversed(self._fills):
+            if left <= x <= right and bottom <= y <= top:
+                under = all(left <= px <= right and bottom <= py <= top for px, py in points)
+                return light if under and light is not None else 1.0
+        return 1.0
+
+
+def _length(operands: list[Any]) -> int:
+    """How many letters a text-showing operator draws."""
+    last = operands[-1]
+    items = last if isinstance(last, list) else [last]
+    return sum(len(item) for item in items if isinstance(item, str | bytes))
+
+
+def _at(cm: Sequence[float], x: float, y: float) -> tuple[float, float]:
+    """Where a point is on the page, after the transformation in force."""
+    a, b, c, d, e, f = (float(n) for n in cm[:6])
+    return a * x + c * y + e, b * x + d * y + f
 
 
 def _scale(matrix: Sequence[float]) -> float:

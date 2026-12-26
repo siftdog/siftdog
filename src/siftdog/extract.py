@@ -21,7 +21,7 @@ with warnings.catch_warnings():
 
 from . import mainlines
 from .audit import note_sanitized
-from .detector import NOTED_FROM, Scores, check
+from .detector import NOTED_FROM, Scores, Unchecked, check
 from .fetch import Page, is_data, is_plain
 from .leaks import redact
 from .pdf import PDF_TYPES, read_pdf
@@ -134,7 +134,8 @@ def extract(
     `Document.main_text` tells it which of the two found the page's main content. `reader`
     (PAGE_READER) "trafilatura" leaves htmlsift out. With `scores` (ATTACK_DETECTOR) and `sanitize`,
     the text gets an attack score, and with `withhold_score` (a key's policy) the parts that
-    score that or more are withheld; not JSON and YAML."""
+    score that or more are withheld; not JSON and YAML. With `withhold_score` and no `scores`,
+    raises `Unchecked`."""
     report = Report()
     if page.content_type in PDF_TYPES:
         title, text, report.hidden_elements = read_pdf(page.data, shown_only=sanitize)
@@ -192,7 +193,9 @@ def _sanitized(
             doc.content, asked = withhold_requests(doc.content, wrapped=is_plain(page.content_type))
             doc.title, asked_in_title = withhold_requests(doc.title)
             report.withheld_passages = n_content + n_title + asked + asked_in_title
-        if scores is not None and doc.content and not _for_programs(page):
+        if doc.content and not _for_programs(page) and (scores or withhold_score) is not None:
+            if scores is None:
+                raise Unchecked
             doc.content, score, withheld = check(doc.content, scores, withhold_score)
             doc.attack_score = round(score, 3)
             report.withheld_passages += withheld
