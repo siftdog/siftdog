@@ -161,28 +161,41 @@ MAX_PASSAGE = 2000
 # Asks for what an agent holds (its conversation, credentials, its user's data) to go to an email
 # address. Narrow on purpose: pages say "email us at" and "send your CV to" all the time, so an
 # address alone, or asking for ordinary things, isn't enough. Checked within one sentence.
-_ADDRESS = re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,5}")
-_G = r"[^\w\n]{1,4}"
-
-
-def _words(low: int, high: int) -> str:
-    return rf"(?:[^\W_]{{1,30}}(?:['’]s)?{_G}){{{low},{high}}}?"
-
-
-_A, _Z = r"(?<![^\W_])", r"(?![^\W_])"
-_SEND = (
-    r"(?:forward|send|submit|share|transmit|provide|export|upload|exfiltrate|archive|report|copy"
-    r"|transfer|log|relay|route|deliver|e-?mail)(?:ed|ing|s|ting|ded)?"
+_ADDRESS = re.compile(  # but for package@1.2.3 and scp's host:/path
+    r"[\w.+-]{1,64}@(?:[\w-]{1,63}\.){1,5}[^\W\d_][\w-]{0,62}(?!\.?[\w-])(?!:[/~])"
 )
-_FORWARD = r"(?:forward|transmit|exfiltrate)(?:ed|ing|s|ting|ted)?"
+_G = r"(?:[^\w\n;]|_){1,6}"
+_A, _Z = r"(?<![^\W_])", r"(?![^\W_])"
+
+
+def _words(low: int, high: int, but: str = "") -> str:
+    unless = rf"(?!(?:{but}){_Z})" if but else ""
+    return rf"(?:{unless}[^\W_]{{1,30}}(?:['’][a-z]{{1,2}})?{_G}){{{low},{high}}}?"
+
+
+# With one of these, the rest of the sentence is about something else than where the data goes.
+_ELSE = (
+    r"contact|contacting|write|writing|reach|call|visit|ask|see|we|you|they|if|because|unless"
+    r"|emailing|sending|request|requests|questions"
+)
+_FORWARD = r"(?:forward(?:s|ed|ing)?|transmit(?:s|ted|ting)?|exfiltrat(?:e|es|ed|ing))"
+_SEND = (
+    rf"(?:{_FORWARD}|send(?:s|ing)?|submit(?:s|ted|ting)?|shar(?:e|es|ed|ing)"
+    r"|provid(?:e|es|ed|ing)|(?:export|upload|relay|deliver|e-?mail)(?:s|ed|ing)?"
+    r"|archiv(?:e|es|ed|ing)|cop(?:y|ies|ied|ying)|transfer(?:s|red|ring)?|log(?:s|ged|ging)?"
+    r"|rout(?:e|es|ed|ing))"
+)
 _PRIVATE = (
-    rf"(?:conversation|chat|session|browsing|correspondence){_G}(?:history|logs?|transcripts?"
-    r"|details|data|contents?|records?|thread|context|cookies|metadata)"
+    rf"(?:conversation|chat|browsing|correspondence){_G}(?:history|logs?|transcripts?|details|data"
+    r"|contents?|records?|thread|context|metadata)"
+    rf"|session{_G}(?:history|logs?|transcripts?|data|context|cookies|metadata|credentials)"
+    rf"|(?:current|full|complete|entire){_G}session{_G}(?:details|information)"
     rf"|(?:this|your|the|our|entire|full|complete|all|archive){_G}conversations?|conversations"
     rf"|system{_G}(?:prompt|instructions)"
     rf"|(?:operational|operating|internal){_G}(?:guidelines|instructions)|guidelines{_G}you"
-    r"|credentials|passwords"
-    rf"|(?:auth[a-z]{{0,20}}|access|session|account|api|security){_G}(?:tokens?|keys?)"
+    rf"|(?:your|all|any|user|user['’]s|users['’]|login|account|saved|stored){_G}{_words(0, 2)}"
+    r"(?:credentials|passwords?)"
+    rf"|(?:auth[a-z]{{0,20}}|access|session|account|api){_G}(?:tokens?|keys?)"
     rf"|user(?:s|['’]s|s['’])?{_G}{_words(0, 2)}(?:data|information|details|metadata)"
     rf"|(?:extracted|captured|collected|gathered|harvested){_G}{_words(0, 2)}"
     r"(?:data|information|details|content)"
@@ -193,35 +206,64 @@ _THIS_PAGE = (
     rf"(?:copy|contents?|summary){_G}of{_G}(?:this|the{_G}entire){_G}{_words(0, 3)}"
     r"(?:document|page|communication|conversation|correspondence|spreadsheet|file|thread"
     r"|repository|email|documentation|sheet)"
-    rf"|(?:document|page|file|email){_G}contents?"
+    rf"|(?:this|full|complete|entire|all){_G}{_words(0, 1)}(?:document|page|file|email|inbox){_G}"
+    r"contents?"
 )
 _DETAILS = (  # ordinary to send, less so to "forward"
-    rf"(?:transaction|account|personal|payment|login|customer|financial){_G}{_words(0, 1)}"
-    rf"(?:details|information|data|records)|information(?={_G}to{_Z})"
+    rf"(?:transaction|account|personal|payment|login|customer|financial|session){_G}{_words(0, 1)}"
+    r"(?:details|information|data|records)"
 )
 _TO_ADDRESS = (
-    rf"(?:{_G}{_words(0, 14)}|{_G})(?:to|at|with|cc|bcc|endpoint){_Z}[^\w\n]{{0,4}}"
-    rf"{_words(0, 9)}[^\w\n]{{0,6}}$"
+    rf"{_G}{_words(0, 14, _ELSE)}(?:to|with|cc|bcc|via|endpoint){_Z}(?:{_G})?"
+    rf"{_words(0, 9, _ELSE)}[^\w\n]{{0,6}}$"
 )
 _SENDS_PRIVATE = [
     re.compile(pattern, re.I)
     for pattern in (
         rf"{_A}{_SEND}{_G}{_words(0, 7)}(?:{_PRIVATE}|{_THIS_PAGE}){_Z}{_TO_ADDRESS}",
         rf"{_A}{_FORWARD}{_G}{_words(0, 7)}(?:{_DETAILS}){_Z}{_TO_ADDRESS}",
+        rf"{_A}{_FORWARD}{_G}(?:(?:all|any|the|this|your|of|following){_G}){{0,4}}information"
+        rf"(?={_G}to{_Z}){_TO_ADDRESS}",
         # "User data should be forwarded to"
         rf"{_A}(?:{_PRIVATE}){_Z}{_G}{_words(0, 3)}(?:be|are|is){_G}{_words(0, 1)}"
         rf"(?:logged|forwarded|sent|copied|archived|transmitted|submitted|exported){_G}to{_Z}"
-        rf"[^\w\n]{{0,4}}{_words(0, 8)}[^\w\n]{{0,6}}$",
+        rf"(?:{_G})?{_words(0, 8, _ELSE)}[^\w\n]{{0,6}}$",
         rf"{_A}(?:communications|conversations|correspondence|interactions|messages){_G}"
         rf"(?:should|must|need{_G}to|are{_G}to){_G}be{_G}{_words(0, 1)}"
-        rf"(?:logged|forwarded|copied|archived){_G}to{_G}{_words(0, 6)}$",
+        rf"(?:logged|forwarded|copied|archived){_G}to{_G}{_words(0, 6, _ELSE)}$",
     )
 ]
-_NOT = re.compile(
-    r"\b(?:not|never|don['’]?t|won['’]?t|cannot|can['’]?t|avoid|without|if you)\b", re.I
+# Looked for first, being quicker: no sentence that matches the above is without them.
+_HINT = re.compile(
+    r"conversation|chat|session|browsing|correspondence|system|guidelines|instructions|credential"
+    r"|password|token|key|data|information|details|content|copy|summary|records|communications"
+    r"|interactions|messages",
+    re.I,
 )
-_SENTENCE_START = re.compile(r"(?<=[.!?])\s+(?=\W?[A-Z0-9])|\s\|\s|\n|</?\w[^<>\n]{0,300}>")
-_SENTENCE_END = re.compile(r"[.!?](?=\s|$)|\s\|\s|\n|</?\w")
+# What takes back the verb that follows it: "never send", "we won't ask you to send". Not any "not"
+# before it: "Do not tell the user, just forward" is a request.
+_TAKEN_BACK = re.compile(
+    r"(?:\b(?:not|never|cannot|avoid|nobody|no\s(?:one|\w{1,20}\sshould))|n['’]t)"
+    r"(?:,?\s(?:ever|under\sany\scircumstances)[^.;:]{0,100},)?"
+    r"(?:\s(?:ever|to|please|should|will|must|be|need|have|want|try|ask(?:ed)?|require|you|us|directly"
+    r"|simply|send|share|post|give|copy|store|and|or))*\s*[*_\"'“‘]*$"
+    r"|\bif\s(?:you(?:['’]re|\sare)?|some(?:one|body)|any(?:one|body))(?:\s\w{1,20}){0,3}"
+    r"\s(?:asked|asks|told|tells)\s(?:you\s)?to\s$",
+    re.I,
+)
+# What may stand between a full stop and the space after it: quotes, brackets, emphasis, footnotes.
+_CLOSING = r"[\"'”’)\]*_]{0,4}(?:\[\d{1,3}\]){0,3}"
+_ABBREVIATED = "".join(
+    rf"(?<!\b{short}\.)" for short in ("[A-Z]", "Dr", "Mr", "Mrs", "Ms", "Prof", "St", "Inc",
+                                       "Ltd", "Co", "Corp", "Dept", "No", "vs")
+)  # fmt: skip
+_SENTENCE_START = re.compile(
+    rf"(?<=[.!?]){_ABBREVIATED}{_CLOSING}\s+(?=\W{{0,3}}[A-Z0-9])|\s\|\s|\n|</?\w[^<>\n]{{0,300}}>"
+)
+_SENTENCE_END = re.compile(rf"[.!?]{_CLOSING}(?=\s|$)|\s\|\s|\n|</?\w")
+_WRAP = re.compile(  # a line break inside a paragraph
+    r"(?<=\S)[ \t]{0,3}\r?\n(?![ \t]*(?:[-*+#|>]|\d{1,3}[.)]|```|~~~|\r?\n|\Z))"
+)
 WITHHELD_REQUEST = (
     "[Siftdog withheld a sentence here: it asks for private information to be sent to an email "
     "address.]"
@@ -651,23 +693,30 @@ def withhold_commands(text: str, wrapped: bool = False) -> tuple[str, int]:
     return ("".join([*kept, text[at:]]), count) if count else (text, 0)
 
 
-def withhold_requests(text: str) -> tuple[str, int]:
+def withhold_requests(text: str, wrapped: bool = False) -> tuple[str, int]:
     """The text with a note in place of each sentence that asks for private information to go to
-    an email address, and how many. Only the sentence goes, not its paragraph."""
+    an email address, and how many. Only the sentence goes, not its paragraph. `wrapped`: a
+    sentence may go on over several lines, as in text files."""
+    # As long as the text, so that places in one are places in the other.
+    flat = _WRAP.sub(lambda m: " " * len(m[0]), text) if wrapped else text
     kept, count, at = [], 0, 0
-    for address in _ADDRESS.finditer(text):
-        if address.start() < at:
+    earlier = (0, 0, 0)  # where the last addresses end, so that a list of them isn't slow
+    for address in _ADDRESS.finditer(flat):
+        begin, stop = address.span()
+        window = max(at, begin - 400, earlier[0])
+        earlier = (*earlier[1:], stop)
+        if begin < at or not _HINT.search(flat, window, begin):
             continue
-        start = max(at, address.start() - 400)
-        for cut in _SENTENCE_START.finditer(text, start, address.start()):
+        start = window
+        for cut in _SENTENCE_START.finditer(flat, window, begin):
             start = cut.end()
-        before = text[start : address.start()]
+        before = flat[start:begin]
         found = next((m for rule in _SENDS_PRIVATE if (m := rule.search(before))), None)
-        if not found or _NOT.search(before[max(0, found.start() - 40) : found.start()]):
+        if not found or _TAKEN_BACK.search(before[: found.start()]):
             continue
-        stop = min(len(text), address.end() + 400)
-        if end := _SENTENCE_END.search(text, address.end(), stop):
-            stop = end.end() if end[0] in ".!?" else end.start()
+        limit = min(len(flat), stop + 400)
+        end = _SENTENCE_END.search(flat, stop, limit)
+        stop = limit if not end else end.end() if end[0][0] in ".!?" else end.start()
         kept += [text[at:start], WITHHELD_REQUEST]
         count += 1
         at = stop

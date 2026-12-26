@@ -130,8 +130,9 @@ def extract(
                 doc.content, wrapped=is_plain(page.content_type)
             )
             doc.title, n_title = withhold_commands(doc.title)
-            doc.content, n_requests = withhold_requests(doc.content)
-            report.withheld_passages = n_content + n_title + n_requests
+            doc.content, asked = withhold_requests(doc.content, wrapped=is_plain(page.content_type))
+            doc.title, asked_in_title = withhold_requests(doc.title)
+            report.withheld_passages = n_content + n_title + asked + asked_in_title
         if report:
             doc.sanitized = report.as_dict()
             if note:

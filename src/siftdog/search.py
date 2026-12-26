@@ -45,8 +45,9 @@ def _without_commands(hit: Hit) -> Hit:
     """Snippets quote pages, and what a page orders AI agents to do is withheld here too."""
     title, in_title = withhold_commands(hit.title)
     snippet, in_snippet = withhold_commands(hit.snippet)
-    snippet, requests = withhold_requests(snippet)
-    in_snippet += requests
+    title, asked_in_title = withhold_requests(title)
+    snippet, asked = withhold_requests(snippet)
+    in_title, in_snippet = in_title + asked_in_title, in_snippet + asked
     if not (in_title or in_snippet):
         return hit
     note_sanitized(hit.url, {"withheld_passages": in_title + in_snippet})
