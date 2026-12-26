@@ -76,5 +76,16 @@ Of 121 injected test pages that ask in English to send something to an address, 
 seen the wording of these attacks, so expect less of new ones. It took nothing from the 7,422 pages without an
 injection, and one sentence each from 3 of 2.07 million ordinary web pages (C4 and FineWeb; some 54,000 have an
 email address in them).
+## Attacks on pairs of pages: how much reaches the agent?
+
+BrowseSafe-Bench doesn't say where a page's attack is, and on about four of its attacked pages in
+ten we can't find it, so the counts above leave those pages out. `python evals/paired_attacks.py`
+(how to run it is at the top of the file) is for a benchmark that has each page twice, clean and
+attacked, such as [BrowseSafe++](https://huggingface.co/datasets/perplexity-ai/browsesafe-plus-plus):
+there the attack is what the attacked page's reading has and the clean page doesn't. It counts
+attacks kept out, withheld and passed on, clean pages that lost a passage to a note, and, with a
+model for [attack scores](../README.md#hidden-content-cleaning), how many clean and attacked
+readings score high. BrowseSafe++ is given out on request, so there are no numbers here yet.
+
 Cleaning is a filter for hidden text, not a defence against injection: see the
 [threat model](../docs/threat-model.md).
