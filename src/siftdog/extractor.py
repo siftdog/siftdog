@@ -183,22 +183,27 @@ class _Worker:
 
     def _next(self, seconds: float) -> tuple[dict[str, Any] | None, bool]:
         """Its next message (None if it died), and whether it was killed for taking too long."""
-        late = threading.Event()
+        late, answered = threading.Event(), threading.Event()
 
-        def stop() -> None:
+        def watch() -> None:
+            # In short waits, not one long one: some hosts (AWS Lambda) freeze the server and its
+            # workers between requests, and time that a worker couldn't use mustn't count.
+            left = seconds
+            while left > 0:
+                if answered.wait(min(left, 1)):
+                    return
+                left -= 1
             late.set()
             self.killed = True
             self._process.kill()  # which ends the read below
 
-        timer = threading.Timer(seconds, stop)
-        timer.daemon = True
-        timer.start()
+        threading.Thread(target=watch, daemon=True).start()
         try:
             return _receive(self._process.stdout), late.is_set()
         except (OSError, ValueError):
             return None, late.is_set()
         finally:
-            timer.cancel()
+            answered.set()
 
     def _why(self) -> str:
         """The last line it wrote before it died, usually an exception."""
