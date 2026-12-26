@@ -365,6 +365,7 @@ class Fetcher:
         self._settings = settings
         self.sanitize = settings.sanitize_content  # read by callers of extract()
         self.withhold = settings.sanitize_content and settings.withhold_commands  # so is this
+        self.archive = settings.archive_fallback  # and this (see archive.py)
         self._slots = asyncio.Semaphore(fetch_slots(settings))
         # By agent, each kept only while one of its fetches uses it.
         self._agent_slots: WeakValueDictionary[str, asyncio.Semaphore] = WeakValueDictionary()

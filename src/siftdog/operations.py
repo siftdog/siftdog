@@ -12,6 +12,7 @@ import time
 from collections.abc import Awaitable
 
 from .answer import AnswerError
+from .archive import archived_copy, is_gone
 from .audit import audited, note_fetch, note_leaks, note_truncated, returned
 from .config import Settings
 from .crawl import FilterError, StartPageError, normalize_start_url, traverse
@@ -338,8 +339,17 @@ async def _extract(
             return FailedResult(url=url, error="invalid URL: only absolute http(s) URLs work")
         if not policy.allows_url(url):
             return FailedResult(url=url, error=BLOCKED)
+        copy = None
         try:
-            page = await service.fetcher.fetch(url, allow=policy.allows_url, agent=policy.name)
+            try:
+                page = await service.fetcher.fetch(url, allow=policy.allows_url, agent=policy.name)
+            except FetchError as e:
+                if not (service.fetcher.archive and is_gone(e)):
+                    raise
+                copy = await archived_copy(service.fetcher, url, policy.allows_url, policy.name)
+                if copy is None:
+                    raise
+                page = copy.page
             doc = await read_page(
                 service,
                 page,
@@ -364,7 +374,9 @@ async def _extract(
             url=url,
             raw_content=doc.content,
             images=doc.images if req.include_images else [],
-            read_from=doc.url,
+            read_from=copy.address if copy else doc.url,
+            archived_at=copy.saved if copy else None,
+            archived_from=copy.address if copy else None,
         )
 
     async with metered(service.meter, policy, "extract", req, len(urls)) as count:
