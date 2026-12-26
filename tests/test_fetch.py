@@ -249,10 +249,10 @@ async def test_a_refused_charset_fails_the_fetch_not_the_request():
 
 async def test_rejects_binary_content():
     def handler(request):
-        return httpx.Response(200, content=b"%PDF", headers={"content-type": "application/pdf"})
+        return httpx.Response(200, content=b"\x89PNG", headers={"content-type": "image/png"})
 
-    with pytest.raises(FetchError, match="content type"):
-        await fetcher(handler).fetch("http://93.184.216.34/doc.pdf")
+    with pytest.raises(FetchError, match="unsupported content type: image/png"):
+        await fetcher(handler).fetch("http://93.184.216.34/chart.png")
 
 
 def compressed(coding: str, data: bytes) -> bytes:
@@ -562,6 +562,33 @@ async def test_pages_are_asked_for_as_html():
         return httpx.Response(200 if html else 404, html="<p>hi</p>")
 
     assert (await fetcher(handler).fetch("http://93.184.216.34/")).html == "<p>hi</p>"
+
+
+async def test_pages_are_asked_for_as_a_browser_opens_them_under_siftdogs_name():
+    sent = {}
+
+    def handler(request):
+        sent.update(request.headers)
+        if request.url.path == "/":
+            return httpx.Response(302, headers={"location": "https://other.example.org/x"})
+        return httpx.Response(200, html="<p>hi</p>")
+
+    settings = {"allow_private_networks": True}
+    await fetcher(handler, **settings).fetch("https://docs.example.com/")
+    assert sent["host"] == "other.example.org"  # sent on after a redirect too
+    assert sent["user-agent"].startswith("siftdog/")
+    assert sent["accept-language"] == "en-US,en;q=0.9"
+    assert sent["upgrade-insecure-requests"] == "1"
+    assert (sent["sec-fetch-dest"], sent["sec-fetch-mode"]) == ("document", "navigate")
+    assert (sent["sec-fetch-site"], sent["sec-fetch-user"]) == ("none", "?1")
+
+    sent.clear()
+    await fetcher(handler, accept_language="", **settings).fetch("https://docs.example.com/x")
+    assert "accept-language" not in sent
+
+    sent.clear()
+    await fetcher(handler, **settings).fetch_resource("https://docs.example.com/app.js")
+    assert "sec-fetch-dest" not in sent and "accept-language" not in sent  # the browser's own
 
 
 async def test_an_agent_reading_slow_sites_does_not_hold_up_another():

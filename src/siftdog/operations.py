@@ -12,7 +12,9 @@ import time
 from collections.abc import Awaitable
 
 from .answer import AnswerError
+from .archive import archived_copy, is_gone
 from .audit import audited, note_fetch, note_leaks, note_truncated, returned
+from .botcheck import BOT_CHECK, is_bot_check
 from .config import Settings
 from .crawl import FilterError, StartPageError, normalize_start_url, traverse
 from .extract import Document
@@ -152,6 +154,8 @@ async def read_page(
             agent=policy.name,
             patience=patience,
             gauge=gauge,
+            attacks=True,
+            withhold_score=policy.withhold_attack_score,
         )
 
     try:
@@ -159,6 +163,7 @@ async def read_page(
     except ExtractError as e:
         note_fetch(page.url, outcome="error", error=str(e))
         raise
+    source = page
     if renderer is not None and (
         (render_js is True and can_render(page)) or (gauge and doc.main_text < AUTO_BELOW)
     ):
@@ -174,9 +179,12 @@ async def read_page(
         else:
             keep = _found(rendered) > _found(doc)
             if rendered.content and (keep or render_js is True):
-                doc = rendered
+                doc, source = rendered, shown
             else:  # /crawl follows the links it wrote all the same, on a page of little else
                 doc.links = list(dict.fromkeys([*doc.links, *rendered.links]))
+    if is_bot_check(source, doc.content):
+        note_fetch(source.url, outcome="error", error=BOT_CHECK)
+        raise FetchError(BOT_CHECK)
     doc.note_sanitized()
     return doc
 
@@ -338,8 +346,17 @@ async def _extract(
             return FailedResult(url=url, error="invalid URL: only absolute http(s) URLs work")
         if not policy.allows_url(url):
             return FailedResult(url=url, error=BLOCKED)
+        copy = None
         try:
-            page = await service.fetcher.fetch(url, allow=policy.allows_url, agent=policy.name)
+            try:
+                page = await service.fetcher.fetch(url, allow=policy.allows_url, agent=policy.name)
+            except FetchError as e:
+                if not (service.fetcher.archive and is_gone(e)):
+                    raise
+                copy = await archived_copy(service.fetcher, url, policy.allows_url, policy.name)
+                if copy is None:
+                    raise
+                page = copy.page
             doc = await read_page(
                 service,
                 page,
@@ -364,7 +381,10 @@ async def _extract(
             url=url,
             raw_content=doc.content,
             images=doc.images if req.include_images else [],
-            read_from=doc.url,
+            read_from=copy.address if copy else doc.url,
+            archived_at=copy.saved if copy else None,
+            archived_from=copy.address if copy else None,
+            attack_score=doc.attack_score,
         )
 
     async with metered(service.meter, policy, "extract", req, len(urls)) as count:
@@ -465,7 +485,10 @@ async def _crawl(
         base_url=base_url,
         results=[
             ExtractResult(
-                url=d.url, raw_content=d.content, images=d.images if req.include_images else []
+                url=d.url,
+                raw_content=d.content,
+                images=d.images if req.include_images else [],
+                attack_score=d.attack_score,
             )
             for d in docs
         ],

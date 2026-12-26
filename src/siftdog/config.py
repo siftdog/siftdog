@@ -61,6 +61,14 @@ class Settings(BaseSettings):
     page_reader: Literal["htmlsift", "trafilatura"] = "htmlsift"
     fetch_concurrency: int = 10  # pages one agent fetches at once; all agents, 4 times as many
     user_agent: str = f"siftdog/{__version__} (+https://siftdog.com/)"
+    # Sent with page fetches, as browsers send one: some sites refuse a client without it. It can
+    # change which language a site answers in. Empty sends none.
+    accept_language: str = "en-US,en;q=0.9"
+    # Sign every request to a site in this server's name (Web Bot Auth; see botauth.py): the path
+    # of an Ed25519 private key (PEM), and the https address where its public key is published,
+    # which can be this server's own. Set both or neither.
+    web_bot_auth_key: str = ""
+    web_bot_auth_agent: str = ""
     # Allow fetching private/loopback addresses. Keep off for any public deployment (SSRF).
     allow_private_networks: bool = False
 
@@ -85,6 +93,15 @@ class Settings(BaseSettings):
     # previous instructions"), and of sentences that ask for private information to be sent to an
     # email address. Only while sanitize_content is on.
     withhold_commands: bool = True
+
+    # For a page that is gone (404 or 410), let /extract return the Internet Archive's latest
+    # copy, marked as one (see archive.py). Off by default: the copy is old, and asking for it
+    # tells the Internet Archive which page was asked for.
+    archive_fallback: bool = False
+
+    # A directory with a prompt-injection classifier, to give each page /extract and /crawl
+    # return an attack score (see detector.py). Empty: no scores. Only while sanitize_content is on.
+    attack_detector: str = ""
 
     # Extra Host headers the MCP endpoint (/mcp) accepts besides localhost, e.g.
     # "search.example.com,search.example.com:*". Others get 421 (DNS-rebinding protection).

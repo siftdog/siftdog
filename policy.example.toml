@@ -19,3 +19,4 @@ requests_per_minute = 30
 daily_requests = 2000                      # resets at 00:00 UTC
 max_crawl_pages = 20                       # cap on /crawl and /map limit
 leak_checks = "block"                      # a secret in a query or URL: block, record or off
+# withhold_attack_score = 0.9              # with ATTACK_DETECTOR: withhold what scores this or more

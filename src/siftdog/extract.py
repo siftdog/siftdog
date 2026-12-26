@@ -21,8 +21,10 @@ with warnings.catch_warnings():
 
 from . import mainlines
 from .audit import note_sanitized
+from .detector import NOTED_FROM, Scores, check
 from .fetch import Page, is_data, is_plain
 from .leaks import redact
+from .pdf import PDF_TYPES, read_pdf
 from .sanitize import (
     Report,
     count_suspicious,
@@ -59,6 +61,9 @@ MIN_PAGE_TEXT = 250
 # finds, trafilatura's reading is returned.
 LITTLE = 500
 LESS = 0.5
+# When fewer than FEW characters are found without the reader comments, and more than this many
+# times as much with them, they are what the page is for: many forums mark up a thread as comments.
+MUCH_MORE = 2
 # Elements that don't start a line of their own.
 _INLINE = frozenset(
     "a abbr b bdi bdo big cite code data dfn em font i ins kbd label mark q s samp small span"
@@ -90,13 +95,16 @@ class Document:
     published_date: str | None = None
     images: list[str] = field(default_factory=list)
     links: list[str] = field(default_factory=list)
-    sanitized: dict[str, int] = field(default_factory=dict)  # what sanitizing found, if anything
+    sanitized: dict[str, float] = field(default_factory=dict)  # what sanitizing found, if anything
     # The passages closest to a search's query, and how close, when asked for (see extractor.py).
     passages: list[str] = field(default_factory=list)
     relevance: float = 0.0
     # With `gauge`: how many characters look like the page's main content on a strict reading, which
     # menus and cards don't. `content` can be much longer.
     main_text: int = 0
+    # With ATTACK_DETECTOR, where asked for: how much the text reads like an attack on an AI
+    # agent, 0 to 1 (see detector.py).
+    attack_score: float | None = None
 
     def note_sanitized(self) -> None:
         """Put what sanitizing found in the audit record (`extract` does, unless told not to)."""
@@ -114,6 +122,8 @@ def extract(
     note: bool = True,
     gauge: bool = False,
     reader: str = "htmlsift",
+    scores: Scores | None = None,
+    withhold_score: float | None = None,
 ) -> Document:
     """Extract a page. With `sanitize` (SANITIZE_CONTENT), hidden elements and invisible
     characters are removed first; see sanitize.py. With `withhold` too (WITHHOLD_COMMANDS),
@@ -122,14 +132,53 @@ def extract(
     audit record now; without, it waits in `Document.sanitized`, for a caller that may read the
     page twice (from its HTML, then rendered) to note only the reading it returns. With `gauge`,
     `Document.main_text` tells it which of the two found the page's main content. `reader`
-    (PAGE_READER) "trafilatura" leaves htmlsift out."""
+    (PAGE_READER) "trafilatura" leaves htmlsift out. With `scores` (ATTACK_DETECTOR) and `sanitize`,
+    the text gets an attack score, and with `withhold_score` (a key's policy) the parts that
+    score that or more are withheld; not JSON and YAML."""
     report = Report()
+    if page.content_type in PDF_TYPES:
+        title, text, report.hidden_elements = read_pdf(page.data, shown_only=sanitize)
+        page = Page(url=page.url, html=text, content_type="text/plain")
+        doc = Document(url=page.url, title=title, content=text)
+        return _sanitized(
+            doc,
+            page,
+            report,
+            sanitize=sanitize,
+            withhold=withhold,
+            note=note,
+            scores=scores,
+            withhold_score=withhold_score,
+        )
     html = page.html
     if sanitize and not is_plain(page.content_type):
         html, report.hidden_elements = strip_hidden_html(html)
     doc = _extract(
         page, html, fmt=fmt, advanced=advanced, sanitize=sanitize, gauge=gauge, reader=reader
     )
+    return _sanitized(
+        doc,
+        page,
+        report,
+        sanitize=sanitize,
+        withhold=withhold,
+        note=note,
+        scores=scores,
+        withhold_score=withhold_score,
+    )
+
+
+def _sanitized(
+    doc: Document,
+    page: Page,
+    report: Report,
+    *,
+    sanitize: bool,
+    withhold: bool,
+    note: bool,
+    scores: Scores | None,
+    withhold_score: float | None,
+) -> Document:
     if sanitize:
         doc.content, n_content = strip_invisible(doc.content)
         doc.title, n_title = strip_invisible(doc.title)
@@ -143,8 +192,15 @@ def extract(
             doc.content, asked = withhold_requests(doc.content, wrapped=is_plain(page.content_type))
             doc.title, asked_in_title = withhold_requests(doc.title)
             report.withheld_passages = n_content + n_title + asked + asked_in_title
-        if report:
+        if scores is not None and doc.content and not _for_programs(page):
+            doc.content, score, withheld = check(doc.content, scores, withhold_score)
+            doc.attack_score = round(score, 3)
+            report.withheld_passages += withheld
+        flagged = doc.attack_score is not None and doc.attack_score >= NOTED_FROM
+        if report or flagged:
             doc.sanitized = report.as_dict()
+            if flagged:
+                doc.sanitized["attack_score"] = doc.attack_score
             if note:
                 doc.note_sanitized()
     return doc
@@ -176,12 +232,11 @@ def _extract(
 
     url = redact(page.url)  # trafilatura logs it when a page has no content
     shown = without_elements(html, unshown=sanitize, menus=not advanced)
-    found = _main_lines(shown, url, fmt=fmt, advanced=advanced) if reader == "htmlsift" else None
-    content = found or ""
-    if len(content) < LITTLE:
-        other = _by_trafilatura(shown, url, fmt=fmt, advanced=advanced)
-        if not content or len(content) < LESS * len(other):
-            content = other
+    content = _read(shown, url, fmt=fmt, advanced=advanced, reader=reader)
+    if len(content) < FEW and _may_be_a_thread(shown):
+        thread = _read(shown, url, fmt=fmt, advanced=advanced, reader=reader, comments=True)
+        if len(thread) > MUCH_MORE * len(content):
+            content = thread
     main_text = len(content)
     if gauge:  # the two readings differ: the strict one can find more
         strict = trafilatura.extract(shown, url=url, favor_precision=True) or ""
@@ -206,7 +261,34 @@ def _extract(
     )
 
 
-def _main_lines(html: str, url: str, *, fmt: str, advanced: bool) -> str | None:
+def _read(
+    shown: str, url: str, *, fmt: str, advanced: bool, reader: str, comments: bool = False
+) -> str:
+    """The main content of a page, without its reader comments unless `comments`."""
+    content = ""
+    if reader == "htmlsift":
+        content = _main_lines(shown, url, fmt=fmt, advanced=advanced, comments=comments) or ""
+    if len(content) < LITTLE:
+        other = _by_trafilatura(shown, url, fmt=fmt, advanced=advanced, comments=comments)
+        if not content or len(content) < LESS * len(other):
+            content = other
+    return content
+
+
+def _may_be_a_thread(html: str) -> bool:
+    """Whether a page has what looks like reader comments and no article that they are about. A page
+    too large for htmlsift isn't read twice."""
+    try:
+        tree = parse_html(html)
+    except (ValueError, lxml.etree.ParserError):
+        return False
+    if not mainlines.fits(tree) or not _drop_comments(tree):
+        return False
+    articles = ("".join(el.itertext()) for el in tree.iter("article"))
+    return all(len(" ".join(text.split())) < MIN_PAGE_TEXT for text in articles)
+
+
+def _main_lines(html: str, url: str, *, fmt: str, advanced: bool, comments: bool) -> str | None:
     """htmlsift's reading of a page; None if the page is too large for it, or it fails."""
     try:
         tree = parse_html(html)
@@ -217,7 +299,8 @@ def _main_lines(html: str, url: str, *, fmt: str, advanced: bool) -> str | None:
             return None
         # trafilatura leaves these out by itself.
         _drop_footers(tree)
-        _drop_comments(tree)
+        if not comments:
+            _drop_comments(tree)
         mainlines.prepare(tree)
         html = lxml.html.tostring(tree, encoding="unicode")
         return mainlines.main_lines(html, fmt=fmt, more=advanced)
@@ -226,7 +309,7 @@ def _main_lines(html: str, url: str, *, fmt: str, advanced: bool) -> str | None:
         return None
 
 
-def _by_trafilatura(shown: str, url: str, *, fmt: str, advanced: bool) -> str:
+def _by_trafilatura(shown: str, url: str, *, fmt: str, advanced: bool, comments: bool) -> str:
     """trafilatura's reading of a page, or all of the page's text if it finds little."""
     content = trafilatura.extract(
         shown,
@@ -242,15 +325,15 @@ def _by_trafilatura(shown: str, url: str, *, fmt: str, advanced: bool) -> str:
     )
     content = (content or "").strip()
     if len(content) < FEW:
-        text = _page_text(shown)
+        text = _page_text(shown, comments=comments)
         if len(text) >= MIN_PAGE_TEXT and len(content) < SMALL_SHARE * len(text):
             content = text
     return _with_code_lines(content, shown, fence=fmt == "markdown")
 
 
-def _page_text(html: str) -> str:
-    """All text of a page but its header, menus, footer and reader comments: a line for each block
-    and each table row, and code as it is written."""
+def _page_text(html: str, *, comments: bool) -> str:
+    """All text of a page but its header, menus, footer and, unless `comments`, reader comments: a
+    line for each block and each table row, and code as it is written."""
     try:
         tree = parse_html(html)
     except (ValueError, lxml.etree.ParserError):
@@ -261,7 +344,8 @@ def _page_text(html: str) -> str:
     lxml.etree.strip_elements(
         tree, "head", "nav", "footer", "script", "style", lxml.etree.Comment, with_tail=False
     )
-    _drop_comments(tree)
+    if not comments:
+        _drop_comments(tree)
     for row in list(tree.iter("tr")):
         _join_cells(row)
     parts, in_pre = [], 0
@@ -282,14 +366,16 @@ def _drop_footers(tree: lxml.html.HtmlElement) -> None:
     lxml.etree.strip_elements(tree, "siftdog-footer", with_tail=False)
 
 
-def _drop_comments(tree: lxml.html.HtmlElement) -> None:
-    """Take reader comments out of a page."""
+def _drop_comments(tree: lxml.html.HtmlElement) -> bool:
+    """Take reader comments out of a page. Returns whether there were any."""
+    found = False
     for el in tree.xpath("//*[@id or @class][not(self::html or self::body)]"):
         if _COMMENTS.search(f"{el.get('id', '')} {el.get('class', '')}") and (
             el.find(".//h1") is None and el.find(".//main") is None
         ):
-            el.tag = "siftdog-comments"
+            el.tag, found = "siftdog-comments", True
     lxml.etree.strip_elements(tree, "siftdog-comments", with_tail=False)
+    return found
 
 
 def _with_code_lines(content: str, html: str, *, fence: bool) -> str:

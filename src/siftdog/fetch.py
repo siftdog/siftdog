@@ -34,8 +34,10 @@ import httpx
 
 from . import charsets
 from .audit import note_fetch, note_leaks
+from .botauth import load_signer
 from .config import Settings
 from .leaks import scan_all
+from .pdf import PDF_TYPES, UNNAMED_TYPES, looks_like_pdf
 
 MAX_REDIRECTS = 5
 # FETCH_CONCURRENCY is what one agent may fetch at once; all agents together, this many times it.
@@ -43,7 +45,20 @@ AGENTS_AT_FULL_SPEED = 4
 MAX_CONNECTIONS = 100  # of an HTTP client, at least: httpx's default
 # What pages are asked for with. Some sites (crates.io) answer a client that doesn't name HTML
 # with 404. A rendered page's files are asked for with the browser's own Accept instead.
-ACCEPT_PAGE = "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.5"
+ACCEPT_PAGE = (
+    "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,"
+    "application/pdf;q=0.7,*/*;q=0.5"
+)
+# What a browser sends when it opens a page, besides Accept and Accept-Language (ACCEPT_LANGUAGE).
+# Some sites refuse a client that sends none of them, whatever it is. The User-Agent still says
+# this is Siftdog: a site that refuses Siftdog by name still does.
+NAVIGATION_HEADERS = {
+    "Upgrade-Insecure-Requests": "1",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "none",
+    "Sec-Fetch-User": "?1",
+}
 TEXT_TYPES = ("text/html", "application/xhtml+xml", "text/plain", "application/xml", "text/xml")
 # Read as they are, like text/plain; so are types ending in +json or +yaml (see `is_plain`).
 PLAIN_TYPES = {
@@ -89,6 +104,8 @@ class Page:
     public: bool = True  # False when it came from a private address (ALLOW_PRIVATE_NETWORKS)
     # The Set-Cookie headers for its host, its redirects' included, for the browser that renders it.
     set_cookies: list[str] = field(default_factory=list)
+    # A PDF's bytes: `html` is empty then, and `content_type` is "application/pdf" (see pdf.py).
+    data: bytes = b""
 
 
 # Response headers a Resource leaves out: the body is given whole and already decompressed.
@@ -357,8 +374,11 @@ class Fetcher:
         self._client = client
         self._public_client = public_client or client
         self._settings = settings
+        # Signs each request, if the settings say so (see botauth.py); the app serves its keys.
+        self.signer = load_signer(settings.web_bot_auth_key, settings.web_bot_auth_agent)
         self.sanitize = settings.sanitize_content  # read by callers of extract()
         self.withhold = settings.sanitize_content and settings.withhold_commands  # so is this
+        self.archive = settings.archive_fallback  # and this (see archive.py)
         self._slots = asyncio.Semaphore(fetch_slots(settings))
         # By agent, each kept only while one of its fetches uses it.
         self._agent_slots: WeakValueDictionary[str, asyncio.Semaphore] = WeakValueDictionary()
@@ -447,8 +467,11 @@ class Fetcher:
 
     async def _fetch(self, url: str, allow: Callable[[str], bool] | None = None) -> Page:
         set_cookies: list[SetCookie] = []
+        headers = {"Accept": ACCEPT_PAGE, **NAVIGATION_HEADERS}
+        if language := self._settings.accept_language.strip():
+            headers["Accept-Language"] = language
         page = await self._follow(
-            url, allow, self._read_page, headers={"Accept": ACCEPT_PAGE}, set_cookies=set_cookies
+            url, allow, self._read_page, headers=headers, set_cookies=set_cookies
         )
         page.set_cookies = cookies_for(page.url, set_cookies)
         return page
@@ -481,6 +504,7 @@ class Fetcher:
                     headers=httpx.Headers(
                         {
                             **headers,
+                            **(self.signer.headers(url) if self.signer else {}),
                             "User-Agent": self._settings.user_agent,
                             "Accept-Encoding": ACCEPT_ENCODING,
                         },
@@ -524,6 +548,10 @@ class Fetcher:
             raise FetchError(f"HTTP {resp.status_code}")
         content_type = resp.headers.get("content-type", "")
         content_type = content_type.split(";")[0].strip().lower()  # case-insensitive
+        # A download of no named type is read when its address says it is a PDF, and it is one.
+        unnamed = content_type in UNNAMED_TYPES and resp.url.path.lower().endswith(".pdf")
+        if content_type in PDF_TYPES or unnamed:
+            return await self._read_pdf(resp, content_type)
         if content_type and not (content_type.startswith(TEXT_TYPES) or is_plain(content_type)):
             # The site's words, which the agent reads: only what a type can look like.
             known = re.fullmatch(r"[\w.+-]{1,60}/[\w.+-]{1,100}", content_type, re.ASCII)
@@ -536,6 +564,13 @@ class Fetcher:
             content_type=content_type,
             public=public,
         )
+
+    async def _read_pdf(self, resp: httpx.Response, content_type: str) -> Page:
+        public = await self._came_from_public(resp)
+        body = await self._read_limited(resp, self._settings.fetch_max_bytes)
+        if content_type in UNNAMED_TYPES and not looks_like_pdf(body):
+            raise FetchError(f"unsupported content type: {content_type}")
+        return Page(url=str(resp.url), html="", content_type=PDF_TYPES[0], public=public, data=body)
 
     async def _came_from_public(self, resp: httpx.Response) -> bool:
         """Whether a response is a public site's. It matters with ALLOW_PRIVATE_NETWORKS, when the

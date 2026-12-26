@@ -10,14 +10,16 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from . import __version__
 from .answer import AnswerGenerator
 from .audit import AuditLog
+from .botauth import DIRECTORY_PATH
 from .config import Settings, get_settings
+from .detector import problem as detector_problem
 from .extractor import Extractor
 from .fetch import MAX_CONNECTIONS, Fetcher, fetch_slots, public_only_transport
 from .mcp_server import build_mcp, transport_security
@@ -105,7 +107,12 @@ async def service_context(settings: Settings) -> AsyncIterator[SearchService]:
         renderer = None
         if settings.browser_url:
             renderer = await stack.enter_async_context(Renderer.open(settings, fetcher))
-        extractor = Extractor(settings.extract_timeout, reader=settings.page_reader)
+        detector = settings.attack_detector.strip()
+        if detector and (why := detector_problem(detector)):
+            raise RuntimeError(f"ATTACK_DETECTOR: {why}")
+        extractor = Extractor(
+            settings.extract_timeout, reader=settings.page_reader, detector=detector
+        )
         stack.callback(extractor.close)
         extractor.warm_up()
         yield SearchService(
@@ -304,6 +311,18 @@ def create_app(
     @app.get("/health")
     async def health() -> dict:
         return {"status": "ok"}
+
+    @app.get(DIRECTORY_PATH, include_in_schema=False)
+    async def key_directory(request: Request, service: SearchService = Depends(svc)) -> Response:
+        """The public key requests are signed with (WEB_BOT_AUTH_KEY), for whoever checks them:
+        no API key is asked for. 404 when requests aren't signed."""
+        signer = getattr(service.fetcher, "signer", None)
+        if signer is None:
+            raise HTTPException(404, detail={"error": "not found"})
+        host = request.headers.get("host", "")
+        if not host.isascii():  # no host name is, as it is sent
+            raise HTTPException(400, detail={"error": "invalid Host header"})
+        return Response(signer.directory(), headers=signer.directory_headers(host))
 
     @app.post("/search", response_model=SearchResponse, response_model_exclude_none=False)
     async def search(

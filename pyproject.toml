@@ -39,6 +39,7 @@ dependencies = [
     "httpx>=0.27",
     "mcp>=2.2,<3",
     "pydantic-settings>=2.4",
+    "pypdf>=6.0",  # the text of PDFs; see pdf.py
     "regex>=2024.9.11",  # crawl/map patterns with a timeout; trafilatura needs it too
     "trafilatura>=2.0",
     "uvicorn[standard]>=0.30",
@@ -49,6 +50,8 @@ dev = ["pytest>=8", "pytest-asyncio>=0.24", "pyyaml>=6", "ruff==0.16.9"]
 # JavaScript rendering (BROWSER_URL, see render.py). Talks to a Chromium; to start one here
 # (BROWSER_URL=launch) also run `playwright install chromium`.
 browser = ["playwright>=1.49"]
+# The attack score (ATTACK_DETECTOR, see detector.py). The model is not included.
+detector = ["onnxruntime>=1.20"]
 # Official Tavily clients, for tests/test_tavily_sdk.py (unpinned: the compat workflow tests the latest)
 compat = ["tavily-python", "langchain-tavily"]
 
