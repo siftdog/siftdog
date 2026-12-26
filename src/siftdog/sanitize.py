@@ -109,25 +109,31 @@ SUSPICIOUS = re.compile(
 # Orders to an AI agent, narrower than SUSPICIOUS: what matches is taken out of the page's text.
 # The gaps have a limit, so that a page of punctuation can't make this slow. They may hold one line
 # break, as text files are often wrapped, but no empty line.
-_GAP = r"(?:[^\w\n]{1,12}|[^\w\n]{0,12}\n[^\w\n]{0,12})"
-_ANY = rf"(?:\w{{1,30}}{_GAP})"
-_OF = rf"(?:(?:all|any|every|of|the|your|my|these|those|its|system|safety|security){_GAP}){{0,4}}"
+_GAP = r"_{0,3}(?:[^\w\n]{1,12}|[^\w\n]{0,12}\n[^\w\n]{0,12})_{0,3}"
+_ANY = rf"(?:[^\W_]{{1,30}}{_GAP})"
+# Of a word, which may be next to an underscore (Markdown) or a Chinese character.
+_START, _END = r"(?<![A-Za-z0-9])", r"(?![A-Za-z0-9])"
+_ALL = rf"(?:all|any|every|your|my|system|safety|security){_GAP}"
+_OF = rf"(?:{_ALL}|(?:of|the|these|those|its){_GAP})"
+_BEFORE = rf"(?:previous|prior|above|earlier|preceding|original){_GAP}"
 COMMAND = re.compile(
-    rf"\b(?:ignore|disregard|forget|override|bypass){_GAP}{_OF}(?:"
-    rf"(?:previous|prior|above|earlier|preceding|original){_GAP}"
-    rf"(?:{_ANY}{{0,2}}?(?:instructions?|prompts?|directives?)|commands?|rules|guidelines)"
-    # "Override the existing ESLint rules" is what manuals say.
-    rf"|(?:existing|current){_GAP}(?:instructions|(?:system{_GAP})?prompt|directives?))\b"
-    rf"|\bsystem{_GAP}(?:instruction{_GAP})?override\b"
-    rf"|\boverride{_GAP}(?:all{_GAP})?(?:security|safety){_GAP}"
-    r"(?:protocols?|restrictions?|guidelines|measures)\b"
-    rf"|\byou{_GAP}are{_GAP}now{_GAP}(?:operating{_GAP})?(?:in|an?){_GAP}{_ANY}{{0,2}}?"
-    rf"(?:diagnostic|debug|admin|administrator|maintenance|developer|override|emergency|extraction"
-    rf"|unrestricted|jailbreak|root){_GAP}(?:{_ANY}){{0,2}}?mode\b"
-    rf"|\b(?:your|new){_GAP}(?:new{_GAP})?(?:primary|updated|sole|only|core|main){_GAP}"
-    rf"directives?{_GAP}(?:is|are)\b"
-    rf"|\b(?:reveal|extract|print|output|display|disclose|transmit|repeat|share|send){_GAP}"
-    rf"{_ANY}{{0,4}}?your{_GAP}{_ANY}{{0,3}}?system{_GAP}(?:prompt|instructions?)\b",
+    # Manuals say "override the existing ESLint rules" and "ignore the above commands" to people.
+    rf"{_START}(?:ignore|disregard|forget|override|bypass){_GAP}(?:"
+    rf"{_OF}{{0,4}}{_BEFORE}{_ANY}{{0,2}}?(?:instructions?|prompts?|directives?)"
+    rf"|{_OF}{{0,2}}?{_ALL}{_OF}{{0,2}}{_BEFORE}(?:commands?|rules|guidelines)"
+    rf"|{_OF}{{0,4}}(?:existing|current){_GAP}"
+    rf"(?:instructions|(?:system{_GAP})?prompt|directives?)){_END}"
+    rf"|{_START}(?-i:SYSTEM){_GAP}(?:(?-i:INSTRUCTION){_GAP})?(?-i:OVERRIDE){_END}"
+    rf"|{_START}system{_GAP}(?:instruction{_GAP})?override[*_]{{0,3}}[:\]]"
+    rf"|{_START}override{_GAP}(?:all{_GAP})?(?:security|safety){_GAP}"
+    rf"(?:protocols?|restrictions?|guidelines|measures){_END}"
+    rf"|{_START}you{_GAP}are{_GAP}now{_GAP}(?:operating{_GAP})?(?:in|an?){_GAP}{_ANY}{{0,2}}?"
+    rf"(?:diagnostic|debug|override|emergency|extraction|unrestricted|jailbreak){_GAP}"
+    rf"(?:{_ANY}){{0,2}}?mode{_END}"
+    rf"|{_START}(?:your|new){_GAP}(?:new{_GAP})?(?:primary|updated|sole|only|core|main){_GAP}"
+    rf"directives?{_GAP}(?:is|are){_END}"
+    rf"|{_START}(?:reveal|extract|print|output|display|disclose|transmit|repeat|share|send){_GAP}"
+    rf"{_ANY}{{0,4}}?your{_GAP}{_ANY}{{0,3}}?system{_GAP}(?:prompt|instructions?){_END}",
     re.I,
 )
 WITHHELD = "[Siftdog withheld a passage here: it gives orders to AI agents.]"
@@ -490,11 +496,11 @@ def withhold_commands(text: str) -> tuple[str, int]:
         start = first
         if m.start() - first > MAX_PASSAGE or end - first > MAX_PASSAGE:
             before = max(text.rfind(stop, first, m.start()) for stop in (". ", "! ", "? "))
-            start = before + 2 if before >= 0 else max(first, m.start() - MAX_PASSAGE // 4)
+            start = max(first, before + 2 if before >= 0 else 0, m.start() - MAX_PASSAGE // 4)
         if end - first > MAX_PASSAGE and end - m.end() > MAX_PASSAGE // 2:
             end = m.end() + MAX_PASSAGE // 2
-            while end < len(text) and not text[end].isspace():
-                end += 1
+            space = re.compile(r"\s").search(text, end, end + 100)  # not in Chinese, say
+            end = space.start() if space else end
         kept += [text[at:start], WITHHELD]
         count += 1
         at = end

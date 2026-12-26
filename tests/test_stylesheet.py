@@ -56,6 +56,18 @@ def kept(css: str, element: str = '<p class="x">{}</p>', head: str = "<style>{}<
         ".zebra p{display:block} .x{display:none}",
         "[a='\\1 ']{color:red} .x{display:none}",
         ":is(" * 400 + ".y{color:red} .x{display:none}",
+        '.a{background:url("//a.example/*")} .x{display:none}',
+        ".a{background:url(//a.example/*;{)} .x{display:none}",
+        r".x{display:n\6fne}",
+        r".x{d\69splay:none}",
+        ":root{--d:none} .x{display:var(--d)}",
+        "body{--w:#fff} .x{color:var(--w);background:#fff}",
+        ".X{display:none}",  # the page has no doctype
+        ".x{color:red; &{display:none}}",
+        "body{.x{display:none}}",
+        "p{&.x{color:red;@media screen{display:none}}}",
+        ".x{margin:0;color:red} .x{overflow:!" + " " * 600 + "important;display:none}",
+        ".x::-webkit-scrollbar,.x{display:none}",
     ],
 )
 def test_hidden_by_a_rule(css):
@@ -101,6 +113,20 @@ def test_hidden_by_an_id_and_within_a_hidden_element():
         ".x{display:block} @layer u{p.x{display:none}}",
         "@layer a,b; @layer b{.x{display:block}} @layer a{p.x{display:none}}",
         ".x{display:none;display:block}",
+        ".x{display:none} body{.x{display:block}}",
+        ".x{display:none} .tabs{&.open .x{display:block}}",
+        ".x{display:none;.on &{display:block}}",
+        "body{.x{display:none} .x{display:block}}",
+        ".x,:foo-bar{display:none}",
+        ".x,:-moz-placeholder{display:none}",
+        ".x,.x::-moz-focus-inner{display:none}",
+        ".x{display:none} .a::before{content:'/*'} .x{display:block}",
+        ".x{display:none} @media print, screen{.x{display:block}}",
+        "@media print, speech{.x{display:none}}",
+        ":root{--d:none} .on{--d:block} .x{display:var(--d)}",
+        "p{display:none} .menuOpen p{display:block} body p:first-child{display:block}",
+        "p{display:none} [data-view=a] p{display:block} body p:first-child{display:block}",
+        ".x{display:none} .xShowing.x{display:block}",
     ],
 )
 def test_kept(css):
@@ -149,6 +175,15 @@ def test_a_cover_over_the_whole_page_is_kept():
             ".row{color:#fff;background:#fff} .x{background:#000}",
             '<div class="row"><p class="x">{}</p></div>',
         ),
+        (
+            ".row{font-size:0} @media (min-width:1px){.x{font-size:16px}}",
+            '<div class="row"><div class="x">{}</div></div>',
+        ),
+        (
+            ".row{visibility:hidden} .x.on{visibility:visible}",
+            '<div class="row"><div class="x">{}</div></div>',
+        ),
+        (".row{font-size:0}", '<div class="row"><button>{}</button></div>'),
         (".x{width:1px;height:1px;overflow:hidden}", '<p><span class="x">{}</span></p>'),
     ],
 )
@@ -178,11 +213,27 @@ def test_text_that_pages_show_is_kept(css, element):
             ".y{display:flex} .x{width:1px;height:1px;overflow:hidden}",
             '<p class="y"><span class="x">{}</span></p>',
         ),
+        (
+            ".row{font-size:0} button{font-size:inherit}",
+            '<div class="row"><button>{}</button></div>',
+        ),
         (".row{opacity:0} .x{opacity:1}", '<div class="row"><p class="x">{}</p></div>'),
     ],
 )
 def test_text_that_pages_hide_is_removed(css, element):
     assert not kept(css, element)
+
+
+def test_a_page_covered_in_parts_is_kept():
+    parts = "".join(f"<section class=x>{VISIBLE}{n}</section>" for n in range(4))
+    html = f"<html><style>.x{{display:none}}</style><body><p>Menu</p>{parts}</body></html>"
+    assert strip_hidden_html(html)[0].count(VISIBLE.strip()) == 4
+
+
+def test_classes_are_the_same_in_any_case_only_without_a_doctype():
+    html = f"<html><style>.X{{display:none}}</style><body><p>{VISIBLE}<p class=x>{HIDDEN}"
+    assert HIDDEN not in strip_hidden_html(html)[0]
+    assert HIDDEN in strip_hidden_html(f"<!DOCTYPE html>{html}")[0]
 
 
 @pytest.mark.parametrize(
@@ -208,6 +259,12 @@ def test_styles_that_browsers_do_not_apply_to_the_page(head):
         ":not(" * 100_000,
         ".x:zz" + "[" * 300_000 + "{display:none}",
         ".x{display:" + "table-" * 50_000 + "!;font:" + "1" * 300_000 + ";left:" + "1" * 300_000,
+        ".x{margin:" + "a() " * 122 + "!}" + ("p{margin:" + "a() " * 122 + "!}") * 1000,
+        '"' + '\\"' * 200_000,
+        "url(" * 100_000,
+        "@layer " + "a." * 100_000 + "a{p{color:red}}",
+        "a,b{" * 20 + "&&&&&&&&{color:red}",
+        ".x{" + "&,& &{" * 19 + "color:red",
         "".join(f".x{{--a{n}:1;--b{n}:2}}" for n in range(2000)) + ".x{max-height:3px}",
         ".x{display:none}" + "".join(f".x:hover{{left:{n}px}}" for n in range(20_000)),
     ],

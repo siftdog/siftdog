@@ -66,7 +66,7 @@ which withholds open orders to AI agents (190 with `WITHHOLD_COMMANDS=false`).
 That is the easy part. We chose the wording it looks for on the training pages, where only 701 of
 5,473 pages with an injection have it in their text; it misses those that ask politely or in other
 words. It took a passage from 1 of the 1,856 test pages without an injection, a joke in a podcast's transcript,
-and from none of the 5,566 training pages. Of twelve documents about prompt injection, four had
-passages withheld, up to 1.4% of their text.
+and from none of the 5,566 training pages. Of twelve documents about prompt injection, three had
+passages withheld, up to 1.1% of their text.
 Cleaning is a filter for hidden text, not a defence against injection: see the
 [threat model](../docs/threat-model.md).

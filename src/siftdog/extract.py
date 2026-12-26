@@ -1,11 +1,12 @@
 """Turn fetched HTML into clean markdown/text, plus the images and links on the page."""
 
+import json
 import logging
 import re
 import warnings
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from urllib.parse import urldefrag, urljoin
+from urllib.parse import urldefrag, urljoin, urlsplit
 
 import lxml.etree
 
@@ -84,7 +85,7 @@ def extract(
         doc.title, n_title = strip_invisible(doc.title)
         report.invisible_chars = n_content + n_title
         report.suspicious_phrases = count_suspicious(doc.content)
-        if withhold and not is_data(page.content_type):
+        if withhold and not _for_programs(page):
             doc.content, n_content = withhold_commands(doc.content)
             doc.title, n_title = withhold_commands(doc.title)
             report.withheld_passages = n_content + n_title
@@ -93,6 +94,23 @@ def extract(
             if note:
                 doc.note_sanitized()
     return doc
+
+
+def _for_programs(page: Page) -> bool:
+    """Whether a page is JSON or YAML, which hosts of raw files send as plain text."""
+    if not is_plain(page.content_type):
+        return False
+    if is_data(page.content_type):
+        return True
+    if urlsplit(page.url).path.lower().endswith((".json", ".yaml", ".yml")):
+        return True
+    if page.html.lstrip()[:1] not in ("{", "["):
+        return False
+    try:
+        json.loads(page.html)
+    except (ValueError, RecursionError):
+        return False
+    return True
 
 
 def _extract(page: Page, html: str, *, fmt: str, advanced: bool) -> Document:

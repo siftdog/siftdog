@@ -743,7 +743,7 @@ removes it before page text reaches the caller, for search (`advanced` and raw c
 - **Open orders to AI agents** ("ignore all previous instructions", "you are now in diagnostic
   mode") are withheld: a note takes the place of that paragraph, or of about 1,000 characters from
   the order on where a page's text has no paragraphs. The rest of the page stays, and so do JSON and
-  YAML files. Search snippets are checked too. Pages about prompt injection lose the paragraphs that
+  YAML files, also those sent as plain text. Search snippets are checked too. Pages about prompt injection lose the paragraphs that
   quote one; `WITHHOLD_COMMANDS=false` leaves them in. An order in other words gets through.
 
 [Audit log](#audit-log) records include a `sanitized` list per page, e.g.
