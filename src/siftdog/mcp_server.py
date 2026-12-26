@@ -30,7 +30,7 @@ from .models import (
 )
 from .operations import OperationError, run_crawl, run_extract, run_map, run_search
 from .policy import Policy, PolicySet
-from .sanitize import WITHHELD
+from .sanitize import WITHHELD, WITHHELD_REQUEST
 from .search import SearchService
 
 # Per-page content cap for tool output, so one long page can't flood the model's context.
@@ -59,6 +59,8 @@ a person reading them rendered wouldn't see."""
 WITHHOLDS = f"""
 Where a page, Markdown or text file openly orders AI agents about, that passage is replaced by
 "{WITHHELD}"
+A sentence that asks for private information to go to an email address is replaced by
+"{WITHHELD_REQUEST}"
 The rest of the page can still be used."""
 
 READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=True)
