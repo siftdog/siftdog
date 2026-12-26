@@ -216,8 +216,10 @@ def _main_lines(html: str, url: str, *, fmt: str, advanced: bool) -> str | None:
         if not mainlines.fits(tree):
             return None
         # trafilatura leaves these out by itself.
-        if _drop_footers(tree) | _drop_comments(tree):
-            html = lxml.html.tostring(tree, encoding="unicode")
+        _drop_footers(tree)
+        _drop_comments(tree)
+        mainlines.prepare(tree)
+        html = lxml.html.tostring(tree, encoding="unicode")
         return mainlines.main_lines(html, fmt=fmt, more=advanced)
     except Exception as e:  # any: there is another reader
         log.warning("htmlsift can't read %s: %s", url, type(e).__name__)
@@ -272,27 +274,22 @@ def _page_text(html: str) -> str:
     return "\n".join(line.translate(_PUT_BACK).rstrip() for line in lines if line).strip("\n")
 
 
-def _drop_footers(tree: lxml.html.HtmlElement) -> bool:
-    """Take the footers out of a page; whether there were any. One that holds the page's heading
+def _drop_footers(tree: lxml.html.HtmlElement) -> None:
+    """Take the footers out of a page. One that holds the page's heading
     or article is missing its end tag, and stays."""
-    footers = tree.xpath("//footer[not(.//h1 or .//main or .//article)]")
-    for el in footers:
+    for el in tree.xpath("//footer[not(.//h1 or .//main or .//article)]"):
         el.tag = "siftdog-footer"
     lxml.etree.strip_elements(tree, "siftdog-footer", with_tail=False)
-    return bool(footers)
 
 
-def _drop_comments(tree: lxml.html.HtmlElement) -> bool:
-    """Take reader comments out of a page; whether there were any."""
-    found = False
+def _drop_comments(tree: lxml.html.HtmlElement) -> None:
+    """Take reader comments out of a page."""
     for el in tree.xpath("//*[@id or @class][not(self::html or self::body)]"):
         if _COMMENTS.search(f"{el.get('id', '')} {el.get('class', '')}") and (
             el.find(".//h1") is None and el.find(".//main") is None
         ):
             el.tag = "siftdog-comments"
-            found = True
     lxml.etree.strip_elements(tree, "siftdog-comments", with_tail=False)
-    return found
 
 
 def _with_code_lines(content: str, html: str, *, fence: bool) -> str:

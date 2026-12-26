@@ -42,6 +42,7 @@ log = logging.getLogger(__name__)
 MAX_MEMORY = 2_000_000_000  # bytes of address space one worker may use (Linux)
 RETIRE_AT = 400_000_000  # bytes; Python rarely gives back what a large page took, so start afresh
 MAX_REPLY = 200_000_000  # bytes; the text and links of the largest page are far smaller
+MAX_WARNINGS = 5  # of one page, for the server's log
 START_TIMEOUT = 60.0  # seconds a worker has to import trafilatura and load htmlsift
 # Longest first: each agent gets half of the workers, so one reading hostile pages leaves some.
 WORKERS = max(2, min(4, os.cpu_count() or 2))
@@ -394,6 +395,8 @@ class Extractor:
             finally:
                 if patience is not None and time.monotonic() - began > self._seconds / 3:
                     patience.left -= 1
+            for warning in answer.get("warnings", [])[:MAX_WARNINGS]:
+                log.warning("%s", " ".join(str(warning).split())[:500])
             if "error" in answer:
                 raise ExtractError(str(answer["error"]))
             return Document(**answer["document"])
@@ -428,6 +431,17 @@ def _alarm(seconds: float) -> None:
         signal.setitimer(signal.ITIMER_REAL, seconds)
 
 
+class _Kept(logging.Handler):
+    """Keeps warnings, for a worker to send with its answer: it has no log of its own."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.warnings: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.warnings.append(record.getMessage())
+
+
 def main() -> None:
     """A worker: pages come in on stdin and their text goes out on stdout."""
     jobs = sys.stdin.buffer
@@ -445,6 +459,8 @@ def main() -> None:
     nowhere = os.open(os.devnull, os.O_WRONLY)
     os.dup2(nowhere, sys.stdout.fileno())
     os.dup2(nowhere, sys.stderr.fileno())
+    kept = _Kept()
+    logging.getLogger("siftdog").addHandler(kept)
     while (job := _receive(jobs)) is not None:
         _alarm(job["seconds"] + 5)
         failed = None
@@ -462,7 +478,11 @@ def main() -> None:
         except Exception as e:
             failed = f"the page couldn't be read ({type(e).__name__})"
         job = page = None
-        _send(answers, answer if failed is None else {"error": failed})
+        if failed is not None:
+            answer = {"error": failed}
+        _send(answers, {**answer, "warnings": kept.warnings[:MAX_WARNINGS]})
+        kept.warnings.clear()
+        answer = None
         _alarm(0)
 
 

@@ -12,6 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+import lxml.etree
 import lxml.html
 
 MODEL = Path(__file__).parent / "htmlsift_mini"
@@ -31,7 +32,21 @@ MAX_CHILDREN = 5_000
 MAX_ELEMENTS = 20_000
 MAX_TEXT = 400_000
 
+# htmlsift puts no space between the text of these and what is next to them, nor, in the cells of a
+# table, around any other element that starts a line.
+_JOINED = frozenset(
+    "address button center details dialog form hgroup label legend menu nav optgroup search"
+    " summary".split()
+)
+_LINES = _JOINED | frozenset(
+    "article aside blockquote br caption dd div dl dt fieldset figcaption figure footer h1 h2 h3 h4"
+    " h5 h6 header hr li main ol option p pre section table td th tr ul".split()
+)
+# In these, it makes one line of code.
+_WRAPPERS = frozenset("b code del em i s strike strong".split())
+
 _LIST_ITEM = re.compile(r"\s*(?:-|\d+\.) ")
+_NOT_XML = re.compile("[^\t\n\r -\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 _FENCE = "```"
 _BACKTICKS = re.compile(r"`{3,}")
 
@@ -67,9 +82,64 @@ def fits(tree: lxml.html.HtmlElement) -> bool:
     return True
 
 
+def prepare(tree: lxml.html.HtmlElement) -> None:
+    """Rewrite what htmlsift would lose or run together."""
+    for pre in list(tree.iter("pre")):
+        for el in pre.iterdescendants("br", "div", "li", "p", "tr"):
+            if el.tag == "br" or not (el.tail or "").startswith("\n"):
+                el.tail = _clean(f"\n{el.tail or ''}")
+        if not pre.text_content().strip():
+            pre.drop_tree()  # it would leave half a fence, and the rest of the page would be code
+            continue
+        for el in pre.iterancestors():
+            if el.tag in _WRAPPERS:
+                el.tag = "span"
+    for table in list(tree.iter("table")):
+        _spread_code(table)
+    for caption in list(tree.iter("caption")):
+        table = caption.getparent()
+        if table is not None and table.tag in ("table", "div") and table.getparent() is not None:
+            caption.tag, caption.tail = "p", None
+            table.addprevious(caption)
+    cells = code = 0
+    for event, el in lxml.etree.iterwalk(tree, events=("start", "end")):
+        step = 1 if event == "start" else -1
+        cells += step * (el.tag in ("td", "th"))
+        code += step * (el.tag == "pre")
+        if event == "end" and not code and el.tag in (_LINES if cells else _JOINED):
+            el.text, el.tail = _clean(f" {el.text or ''} "), _clean(f" {el.tail or ''}")
+            if len(el):
+                el[-1].tail = _clean(f"{el[-1].tail or ''} ")
+
+
+def _clean(text: str) -> str:
+    """Text without the characters that lxml reads in a page but doesn't take back."""
+    return _NOT_XML.sub("", text)
+
+
+def _spread_code(table: lxml.html.HtmlElement) -> None:
+    """Have a table with lines of code in its cells read cell by cell, without a column of line
+    numbers: as a row, the code would be one line."""
+    rows = [el for el in table if el.tag == "tr"]
+    rows += [row for el in table if el.tag in ("thead", "tbody", "tfoot") for row in el.iter("tr")]
+    rows = [row for row in rows if next(row.iterancestors("table")) is table]
+    cells = [cell for row in rows for cell in row if cell.tag in ("td", "th")]
+    code = {cell: pre.text_content() for cell in cells for pre in cell.iter("pre")}
+    if not any("\n" in text.strip() for text in code.values()):
+        return
+    numbers = [
+        cell for cell, text in code.items() if text.replace("\n", " ").replace(" ", "").isdigit()
+    ]
+    if len(numbers) < len(code):
+        for cell in numbers:
+            cell.drop_tree()
+    for el in (table, *(el for el in table if el.tag != "caption"), *rows, *cells):
+        el.tag = "div"
+
+
 def main_lines(html: str, *, fmt: str, more: bool) -> str:
-    """The main content of a page that `fits`, as Markdown or plain text; `more` keeps lines that
-    htmlsift is less sure of too."""
+    """The main content of a page that `fits`, once `prepare`d, as Markdown or plain text;
+    `more` keeps lines that htmlsift is less sure of too."""
     # extract() has no way to ask for the lines both as Markdown and as plain text, or for where
     # they come from. That is why pyproject.toml pins htmlsift to one version.
     _, blocks, plain, sources, _, flags, scores = _model()._predict(html, need_plain=True)

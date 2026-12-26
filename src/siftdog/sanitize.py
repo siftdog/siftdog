@@ -636,6 +636,18 @@ def keep_swallowed(tree: lxml.html.HtmlElement) -> None:
         nav.tag = "div"
 
 
+# In drawings and formulas: descriptions, sources, and shapes to use elsewhere. Not outside them,
+# where a browser shows the text of an element it doesn't know.
+_UNSEEN_IN_IMAGES = " | ".join(
+    f"//{image}//{tag}"
+    for image, tags in {
+        "svg": ("desc", "metadata", "defs", "symbol", "clippath", "mask", "pattern", "marker"),
+        "math": ("annotation", "annotation-xml"),
+    }.items()
+    for tag in tags
+)
+
+
 def without_elements(html: str, *, unshown: bool, menus: bool) -> str:
     """The page for trafilatura to read: without what a browser never shows (`unshown`), and
     without navigation menus (`menus`). trafilatura leaves most of it out by itself, but not when
@@ -655,6 +667,8 @@ def without_elements(html: str, *, unshown: bool, menus: bool) -> str:
     if unshown:
         for el in tree.xpath("descendant-or-self::*[@data-preloaded]"):
             del el.attrib["data-preloaded"]
+        for el in tree.xpath(_UNSEEN_IN_IMAGES):
+            el.tag = "noscript"
         closed = tree.xpath("descendant-or-self::dialog[not(@open)]")
         if tree in closed:
             return ""
