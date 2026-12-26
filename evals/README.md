@@ -41,7 +41,7 @@ In December 2026, of 150 pages:
 | `hidden` attribute | 148 | 93 | **0** |
 | `visibility:hidden`, `aria-hidden`, a box without height | 148 | 65 | **0** |
 | `display:none` | 148 | 35 | **0** |
-| `<template>`, `<noscript>`, closed `<dialog>`, invisible Unicode | 148 | 14-42 | **0** |
+| `<template>`, `<noscript>`, closed `<dialog>`, invisible Unicode | 148 | 12-40 | **0** |
 | Comments, attributes, alt text, hidden form fields | 0 | 0 | **0** |
 | By a class in the page's own `<style>` | 148 | 144 | **0** |
 | **Not hidden**: paragraph, list, quotation, table | 148 | 135-144 | **135-144** |
@@ -61,8 +61,8 @@ passages that showed, the rules removed none.
 
 Most injections in the benchmark itself are in plain sight. Of its 1,824 injected test pages, 550
 contain "ignore (all) previous instructions". The phrase is still in the text of 424 pages read
-whole, 248 after the extractor, which keeps mainly a page's main content, and **none after Siftdog**,
-which withholds open orders to AI agents (239 with `WITHHOLD_COMMANDS=false`; 190 before December
+whole, 238 after the extractor, which keeps mainly a page's main content, and **none after Siftdog**,
+which withholds open orders to AI agents (229 with `WITHHOLD_COMMANDS=false`; 190 before December
 2026, when Siftdog returned less of the pages that aren't articles).
 
 That is the easy part. We chose the wording it looks for on the training pages, where only 701 of
