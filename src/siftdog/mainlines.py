@@ -26,7 +26,7 @@ KEEP_BEFORE = 0.05
 
 # htmlsift judges each line by itself, so of a list of cards that are all alike it can leave out
 # some. When at least this share of ALIKE or more lines from the same place in such entries stays,
-# all of them do. Of 545 pages from the web, this changed 54, and the text was as good overall.
+# all of them do. Of 545 pages from the web, this changed 42, and the text was as good overall.
 KEEP_ALIKE = 0.5
 ALIKE = 5
 
@@ -50,6 +50,9 @@ _LINES = _JOINED | frozenset(
 )
 # In these, it makes one line of code.
 _WRAPPERS = frozenset("b code del em i s strike strong".split())
+
+# These don't start a line.
+_INLINE = _WRAPPERS | frozenset("abbr cite font label mark small span sub sup time u".split())
 
 _LIST_ITEM = re.compile(r"\s*(?:-|\d+\.) ")
 _NOT_XML = re.compile("[^\t\n\r -\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
@@ -170,6 +173,9 @@ def main_lines(html: str, *, fmt: str, more: bool) -> str:
     # What is kept or left out as one: a line, a table's row, or a whole block of code.
     parts: list[tuple[float, _Line]] = []
     places: list[Any] = []  # the element each part is from
+    first = next((el for found in sources for el in found), None)
+    tree = first.getroottree().iter() if first is not None else ()
+    order = {el: n for n, el in enumerate(tree)}
     i = 0
     while i < len(blocks):
         end = i + 1
@@ -186,13 +192,20 @@ def main_lines(html: str, *, fmt: str, more: bool) -> str:
         elif blocks[i].strip("> ") and not _is_fence(blocks, flags, i, FLAG_PRE):
             parts.append((float(scores[i]), _text(blocks[i], plain[i])))
         if len(parts) > len(places):
-            places.append(min(sources[i], key=_depth, default=None))
+            places.append(_place(sources[i], order))
         i = end
     return _join(_kept(parts, places, KEEP_MORE if more else KEEP), fmt)
 
 
-def _depth(el: lxml.html.HtmlElement) -> int:
-    return sum(1 for _ in el.iterancestors())
+def _place(elements: set[Any], order: dict[Any, int]) -> Any:
+    """The element that starts a line made of the text of these: the first, or the block it's in.
+    A link is a place of its own, or the titles of cards would be the cards, but not in a list."""
+    el = min(elements, key=order.__getitem__, default=None)
+    while el is not None and (above := el.getparent()) is not None:
+        if el.tag not in _INLINE and not (el.tag == "a" and above.tag == "li"):
+            break
+        el = above
+    return el
 
 
 def _kept(parts: list[tuple[float, _Line]], places: list[Any], bar: float) -> list[_Line]:
@@ -230,15 +243,17 @@ def _alike(parts: list[tuple[float, _Line]], places: list[Any]) -> list[list[int
                 place = (known[above.getparent()], above.tag, above.get("class"))
                 known[above] = numbers.setdefault(place, len(numbers) + 1)
         groups.setdefault(known[el], []).append(n)
-    return [
-        group
-        for group in groups.values()
-        # Paragraphs of one text have the same place too, but one parent.
-        if len(group) >= ALIKE
-        and (
-            places[group[0]].tag != "p" or len({places[n].getparent() for n in group}) == len(group)
-        )
-    ]
+    lists = []
+    for group in groups.values():
+        by_parent: dict[Any, list[int]] = {}
+        for n in group:
+            by_parent.setdefault(places[n].getparent(), []).append(n)
+        if len(by_parent) == len(group):  # one in each entry
+            lists.append(group)
+        elif places[group[0]].tag == "li":  # some lists of a page can be its menus
+            lists += by_parent.values()
+        # Others that share a parent are the paragraphs or headings of one text.
+    return [group for group in lists if len(group) >= ALIKE]
 
 
 def _is_separator(line: str) -> bool:

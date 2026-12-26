@@ -104,6 +104,8 @@ TITLES = [f"Card title number {n}." for n in range(1, 61)]
         "<div class=c><a href=/p><div>{0}</div></a><div>A short text for readers.</div></div>",
         "<div class=c><a href=/p><div>{0}</div></a></div>",
         "<div class=c><h3>{0}</h3><p>A short text about it for readers.</p></div>",
+        "<div class=c><a href=/p>{0}</a><div>A short text about it for readers.</div></div>",
+        "<div class=c><a href=/p>{0}</a></div>",
         "<li class=c><a href=/p><div>{0}</div></a></li>",
         "<li class=c><a href=/p>{0}</a></li>",
     ],
@@ -115,17 +117,40 @@ def test_no_card_of_a_list_is_left_out(card, count):
 
 
 def test_a_list_stays_whole_only_if_most_of_it_stays(scored):
-    page = cards(["One", "Two", "Three", "Four", "Five"], "<div class=c><b>{0}</b></div>")
+    page = cards(["One", "Two", "Three", "Four", "Five"], "<div class=c><p>{0}</p></div>")
     scored(0.9, 0.01, 0.01, 0.9, 0.01)  # 2 of 5: under KEEP_ALIKE
     assert mainlines.main_lines(page, fmt="text", more=False) == "One\nFour"
     scored(0.9, 0.01, 0.9, 0.9, 0.01)
     assert mainlines.main_lines(page, fmt="text", more=False) == "One\nTwo\nThree\nFour\nFive"
 
 
-def test_paragraphs_of_one_text_are_judged_one_by_one(scored):
-    page = f"<html><body><article>{'<p>Read.</p>' * 5}<p>Subscribe</p></article></body></html>"
+@pytest.mark.parametrize(
+    "line", ["<p>{0}</p>", "<div>{0}</div>", "<h2>{0}</h2>", "<p><span>{0}</span></p>"]
+)
+def test_the_lines_of_one_text_are_judged_one_by_one(scored, line):
+    lines = "".join(line.format(text) for text in ["Read."] * 5 + ["Subscribe"])
+    page = f"<html><body><article>{lines}</article></body></html>"
     scored(0.9, 0.9, 0.9, 0.9, 0.9, 0.01)
     assert "Subscribe" not in mainlines.main_lines(page, fmt="text", more=False)
+
+
+@pytest.mark.parametrize("item", ["<li>{0}</li>", "<li><a href=/p>{0}</a></li>"])
+def test_a_list_that_stays_doesnt_keep_another(scored, item):
+    lists = f"<ul>{item.format('Lane') * 9}</ul><ul>{item.format('Log in') * 5}</ul>"
+    page = f"<html><body>{lists}</body></html>"
+    scored(*[0.9] * 8, 0.01, *[0.01] * 5)
+    text = mainlines.main_lines(page, fmt="text", more=False)
+    assert text.splitlines() == ["- Lane"] * 9
+
+
+def test_a_line_is_from_the_first_of_its_elements():
+    # htmlsift gives them as a set, whose order differs from one process to the next.
+    tree = parse_html("<div><i>x</i><q>One</q><cite>two</cite><tt>three</tt></div>")
+    order = {el: n for n, el in enumerate(tree.iter())}
+    quote, last = tree.find(".//q"), tree.find(".//tt")
+    assert mainlines._place({quote, last}, order) is quote
+    assert mainlines._place({tree.find(".//cite"), last}, order) is quote.getparent()
+    assert mainlines._place(set(), order) is None
 
 
 def test_a_table_keeps_its_header_and_not_the_one_of_the_table_before(scored):
