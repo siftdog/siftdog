@@ -88,9 +88,14 @@ def prepare(tree: lxml.html.HtmlElement) -> None:
         for el in pre.iterdescendants("br", "div", "li", "p", "tr"):
             if el.tag == "br" or not (el.tail or "").startswith("\n"):
                 el.tail = _clean(f"\n{el.tail or ''}")
-        if not pre.text_content().strip():
-            pre.drop_tree()  # it would leave half a fence, and the rest of the page would be code
+        text = _clean(pre.text_content())
+        if not text.strip():
+            pre.tag = "div"  # it would leave half a fence, and the rest of the page would be code
             continue
+        # As text alone: htmlsift's parser drops line ends that stand between two elements.
+        for el in list(pre):
+            pre.remove(el)
+        pre.text = text
         for el in pre.iterancestors():
             if el.tag in _WRAPPERS:
                 el.tag = "span"
@@ -127,14 +132,25 @@ def _spread_code(table: lxml.html.HtmlElement) -> None:
     code = {cell: pre.text_content() for cell in cells for pre in cell.iter("pre")}
     if not any("\n" in text.strip() for text in code.values()):
         return
-    numbers = [
-        cell for cell, text in code.items() if text.replace("\n", " ").replace(" ", "").isdigit()
-    ]
-    if len(numbers) < len(code):
-        for cell in numbers:
+    if len(code) == 2 and len(rows) == 1:
+        (cell, numbers), (_, beside) = code.items()
+        if _are_line_numbers(numbers, beside):
             cell.drop_tree()
     for el in (table, *(el for el in table if el.tag != "caption"), *rows, *cells):
         el.tag = "div"
+
+
+def _are_line_numbers(text: str, code: str) -> bool:
+    """Whether a text counts the lines of the code beside it, and isn't data of its own."""
+    numbers = text.split()
+    first = int(numbers[0]) if numbers and re.fullmatch(r"[0-9]{1,6}", numbers[0]) else -1
+    return (
+        first >= 0
+        and len(numbers) > 1
+        and numbers == [str(first + n) for n in range(len(numbers))]
+        and numbers == [line.strip() for line in text.strip().splitlines()]
+        and len(numbers) == len(code.strip("\r\n").rstrip().splitlines())
+    )
 
 
 def main_lines(html: str, *, fmt: str, more: bool) -> str:

@@ -268,6 +268,8 @@ def test_what_an_image_or_formula_doesnt_show_stays_out(reader, image):
         "<pre>if a:<br>    b()<br>c()</pre>",
         "<pre><div>if a:</div><div>    b()</div><div>c()</div></pre>",
         "<pre><code><span>if a:</span>\n<span>    b()</span>\n<span>c()</span></code></pre>",
+        "<pre><span>if a:</span><br><span>    b()</span><br><span>c()</span></pre>",
+        "<pre><pre></pre>if a:\n    <pre>b()</pre><br>c()</pre>",
         "<code><pre>if a:\n    b()\nc()</pre></code>",
         "<table><tr><td><pre>1\n2\n3</pre></td>"
         "<td><pre>if a:\n    b()\nc()</pre></td></tr></table>",
@@ -276,6 +278,24 @@ def test_what_an_image_or_formula_doesnt_show_stays_out(reader, image):
 def test_code_keeps_its_lines_however_they_are_made(pre):
     content = read(around(pre))
     assert "\n\n```\nif a:\n    b()\nc()\n```\n\n" in content and "1\n2" not in content
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [("5\n1 2 3", "YES"), ("7\n4 5 6", "NO")],
+        [("200", '{\n  "ok": true\n}'), ("404", '{\n  "ok": false\n}')],
+        [("1\n2\n4", "a\nb\nc")],
+        [("1\n2", "a\nb\nc")],
+        [("1 2", "a\nb")],
+    ],
+)
+def test_numbers_beside_code_that_dont_count_its_lines_stay(rows):
+    cells = "".join(f"<tr><td><pre>{a}</pre></td><td><pre>{b}</pre></td></tr>" for a, b in rows)
+    content = read(around(f"<table>{cells}</table>"))
+    for row in rows:
+        for text in row:
+            assert f"```\n{text}\n```" in content
 
 
 @pytest.mark.parametrize("empty", ["<pre></pre>", "<pre> \n </pre>", "<pre><code></code></pre>"])
@@ -291,6 +311,11 @@ def test_odd_characters_dont_stop_htmlsift(character, caplog):
     odd = f"<table><tr><th>One<br>{character}two</th></tr></table><pre>a<br>{character}b</pre>"
     content = read(around(f"{odd}<address>Here{character}</address>{character}"))
     assert "| One two |" in content.replace("\x7f", "") and "htmlsift" not in caplog.text
+
+
+def test_a_page_that_is_only_code():
+    assert read("<pre></pre>") == ""
+    assert "one\ntwo" in read("<pre><b>one</b><br><b>two</b></pre>")
 
 
 def test_a_table_keeps_its_caption():
