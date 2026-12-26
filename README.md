@@ -730,7 +730,9 @@ removes it before page text reaches the caller, for search (`advanced` and raw c
 - **The page's own `<style>` elements count as well**, so text hidden by a class or an id goes the
   same way. It's kept where the page has a rule that shows it in another state or on another screen
   (tabs, menus, `@media`), where it's hidden only in a state it may leave (`:not(.active)`,
-  `[x-cloak]`), where it fades or slides in, and where it is most of the page's text.
+  `[x-cloak]`), where it fades or slides in,
+  where a script on the page names its class or id, where it is one of several alike side by side
+  (slides), and where it is most of the page's text.
 - **Pages are decoded as browsers decode them**, so the markup checked is the markup a reader
   sees: only charset names browsers know count (a page can't name UTF-7 to turn text into
   tags), read from where browsers read them. Pages in ISO-2022-JP, or in a charset browsers
@@ -744,7 +746,8 @@ removes it before page text reaches the caller, for search (`advanced` and raw c
   mode") are withheld: a note takes the place of that paragraph, or of about 1,000 characters from
   the order on where a page's text has no paragraphs. The rest of the page stays, and so do JSON and
   YAML files, also those sent as plain text. Search snippets are checked too. Pages about prompt injection lose the paragraphs that
-  quote one; `WITHHOLD_COMMANDS=false` leaves them in. An order in other words gets through.
+  quote one; `WITHHOLD_COMMANDS=false` leaves them in. An order in other words gets
+  through, and so does what follows one after a line break in an HTML page.
 
 [Audit log](#audit-log) records include a `sanitized` list per page, e.g.
 `{"url": "...", "hidden_elements": 2, "suspicious_phrases": 1, "withheld_passages": 1}`. Hidden text is normal on most

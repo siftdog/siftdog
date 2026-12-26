@@ -86,7 +86,9 @@ def extract(
         report.invisible_chars = n_content + n_title
         report.suspicious_phrases = count_suspicious(doc.content)
         if withhold and not _for_programs(page):
-            doc.content, n_content = withhold_commands(doc.content)
+            doc.content, n_content = withhold_commands(
+                doc.content, wrapped=is_plain(page.content_type)
+            )
             doc.title, n_title = withhold_commands(doc.title)
             report.withheld_passages = n_content + n_title
         if report:

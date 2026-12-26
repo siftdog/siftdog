@@ -8,6 +8,8 @@ Being hidden by a rule often isn't being out of a reader's sight for good, so te
 - another rule would show the element in another state or on another screen: tabs, menus and
   accordions (`.panel.open`, `:hover`, `:checked`), `@media`, `<noscript>`;
 - the rule hides it only in a state it may leave: `:not(.active)`, `[x-cloak]`;
+- a script on the page names it (`$(".panel").show()`), or it is one of several side by side, as the
+  panels of a slideshow are;
 - it fades or slides in: scripts start that, and Siftdog may be reading the page without them;
 - it is most of the page's text: a page that stays covered until its scripts have run.
 
@@ -19,7 +21,7 @@ import math
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import lxml.etree
 import lxml.html
@@ -47,6 +49,7 @@ _TOKEN = re.compile(
 _IN_STRING = str.maketrans("", "", "{};")
 _SIMPLE = re.compile(r"[.#][A-Za-z_][\w-]*")
 _NAME = re.compile(r"[.#]-?(?:[A-Za-z_]|\\[^\n])(?:[\w-]|\\[^\n])*")
+MAX_WRITTEN = 5_000_000  # characters of nested selectors, written out
 _ESCAPED = re.compile(r"\\(?:([0-9a-fA-F]{1,6})\s?|(.))")
 _ARGUMENTS = re.compile(r"\([^()]*\)|(?<!\\)\[[^\[\]]*\]")
 _BETWEEN = re.compile(r"[\s>+~]+")
@@ -60,7 +63,7 @@ _SCREEN = re.compile(r"(?:only\s+)?(?:all|screen)", re.I)
 _NOT_A_SCREEN = re.compile(r"(?:only\s+)?(?:print|speech)\b.*|not\s+(?:all|screen)", re.S | re.I)
 _LAYER = re.compile(r"@layer\b([^;{]*)", re.I)
 _READ = re.compile(  # the properties sanitize.hides looks at
-    r"display|visibility|content-visibility|opacity|zoom|scale|translate|position|clip|float"
+    r"display|visibility|text-shadow|-webkit-text-stroke(?:-\w+)?|content-visibility|opacity|zoom|scale|translate|position|clip|float"
     r"|(?:-webkit-)?(?:clip-path|filter|mask|mask-image|transform|text-fill-color|background-clip)"
     r"|font|font-size|text-indent|color|background(?:-color|-image|-clip)?"
     r"|(?:min-|max-)?(?:width|height|inline-size|block-size)|overflow(?:-\w+)?|flex(?:-\w+)?"
@@ -72,6 +75,9 @@ _MOVED = {
     "clip-path", "width", "max-width", "inline-size", "max-inline-size", "height", "max-height",
     "block-size", "max-block-size",
 }  # fmt: skip
+# What a stylesheet in a file of its own often sets back, once it has loaded.
+_LATER = {"opacity", "visibility", "font-size", "color", "background", "background-color",
+          "-webkit-text-fill-color"}  # fmt: skip
 _COLOURS = re.compile(r"color|background(?:-color|-image|-clip)?|-webkit-text-fill-color")
 # What an element takes from the one around it, and can set back for itself.
 _INHERITED = {"visibility", "font", "font-size", "color", "-webkit-text-fill-color", "text-indent"}
@@ -146,6 +152,28 @@ _STATE_WORD = re.compile(
     r"|js)(?:$|[-_:])",
     re.I,
 )
+# The same for classes that hide while a page has them, but for "hidden", which may be for good.
+_PASSING = re.compile(
+    r"(?:is-|page-|site-)?(?:no-?js|js|(?:pre-?)?load(?:ing|er)?|not-?(?:loaded|ready)|cloak|closed"
+    r"|collapsed?|inactive|unresolved|wait(?:ing)?)|(?:ng|v|x)-cloak",
+    re.I,
+)
+# Of libraries that bring text in as a reader scrolls to it.
+_ENTERS = re.compile(
+    r"wow|elementor-invisible|aos-(?:init|animate)|animated?|animate__.+|scroll-?reveal|reveal(?:-.+)?"
+    r"|fade-?(?:in|up|down|left|right)(?:-.+)?|(?:slide|zoom)-?in(?:-.+)?",
+    re.I,
+)
+_ENTERS_BY = re.compile(r"data-(?:aos|sal|animat\w*|scroll|reveal|sr-id|wow-.*)")
+# How scripts name an element: `$(".panel")`, `classList.remove("panel")`, `getElementById("a")`.
+_STRINGS = re.compile(r"\"(?:[^\"\\\n]|\\.)*+\"?|'(?:[^'\\\n]|\\.)*+'?|`[^`]*+`?")
+_NAMED = re.compile(r"[.#]-?[A-Za-z_][\w-]*")
+_CALLED = re.compile(
+    r"(?:getElementById|(getElementsByClassName|classList\.\w+|(?:add|remove|toggle|has)Class))"
+    r"\(\s*[\"'`]([\w -]{1,200})[\"'`]"
+)
+_WORD = re.compile(r"[\w-]+")
+_OPENS = ("aria-controls", "data-target", "data-bs-target", "data-toggle-target", "href")
 _HUMP = re.compile(r"(?<=[a-z])(?=[A-Z])")
 _NTH = {"nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"}
 _PLACES = {  # which place, counted from which end, among all or its kind
@@ -168,6 +196,10 @@ _OF_CONTROLS = {
 }  # fmt: skip
 
 
+_Weight = tuple[int, int, int]  # a selector's specificity
+_Match = tuple[int, _Weight]  # which rule, with which specificity
+
+
 class _TooMuch(Exception):
     """The stylesheet takes more work than it may."""
 
@@ -182,6 +214,7 @@ class _Rule:
     declarations: dict[str, str]
     always: bool  # False: only on some screens, or without scripts
     layer: tuple[float, ...]
+    file_follows: bool = False  # whether a stylesheet in a file comes after it
 
 
 @dataclass
@@ -191,6 +224,7 @@ class _Layers:
 
     order: dict[tuple[str, ...], int] = field(default_factory=dict)
     unnamed: int = 0
+    written: int = 0  # characters of nested selectors
 
     def add(self, within: tuple[str, ...], names: str) -> tuple[str, ...]:
         for name in names.split(","):
@@ -283,7 +317,11 @@ def _split(
         if depth >= MAX_NESTING:
             continue
         if not selector.startswith("@"):
-            if inner := _nested(selector, around) if around else selector:
+            inner = _nested(selector, around) if around else selector
+            layers.written += len(inner) if around else 0
+            if layers.written > MAX_WRITTEN:
+                raise _TooMuch
+            if inner:
                 yield from _split(body, layers, always, layer, inner, depth + 1)
         elif m := _MEDIA.match(selector):
             if (screens := _on_screens(m[1])) is not None:
@@ -373,7 +411,21 @@ def _important(value: str) -> bool:
 def _rules(root: Element) -> list[_Rule]:
     rules: list[_Rule] = []
     layers = _Layers()
-    for style in root.iter("style"):
+    files = {
+        el
+        for el in root.iter("link")
+        if re.search(r"\b(?:stylesheet|preload)\b", el.get("rel") or "", re.I)
+        and (el.get("href") or "").strip()
+        and ("stylesheet" in el.get("rel").lower() or (el.get("as") or "").lower() == "style")
+    }
+    last_file = None
+    if files:
+        for n, el in enumerate(root.iter("style", "link")):
+            if el in files:
+                last_file = n
+    for n, style in enumerate(root.iter("style", "link")):
+        if style.tag == "link":
+            continue
         screens = _on_screens(style.get("media") or "all")
         if screens is None or (style.get("type") or "text/css").strip().lower() != "text/css":
             continue
@@ -384,27 +436,63 @@ def _rules(root: Element) -> list[_Rule]:
         css = _TOKEN.sub(lambda m: " " if m[1] else m[0].translate(_IN_STRING), style.text or "")
         css = css.replace("<!--", " ").replace("-->", " ")
         for rule in _split(css, layers, always):
+            if last_file is not None and n < last_file:
+                rule = replace(rule, file_follows=True)
             rules.append(rule)
             if len(rules) == MAX_RULES:
                 return rules
     return rules
 
 
-def _text_length(el: Element) -> int:
-    return sum(
-        len(text.strip())
-        for text in el.xpath(
-            ".//text()[not(parent::script or parent::style or parent::noscript)]",
-            smart_strings=False,
-        )
-    )
+def _text_lengths(root: Element) -> dict[Element, int]:
+    """How much text each element has in it, without scripts and styles."""
+    own: dict[Element, int] = defaultdict(int)
+    elements = []
+    for el in root.iter():
+        if isinstance(el.tag, str):
+            elements.append(el)
+            if el.tag not in ("script", "style", "noscript"):
+                own[el] += len((el.text or "").strip())
+        parent = el.getparent()
+        if parent is not None and el.tail:
+            own[parent] += len(el.tail.strip())
+    for el in reversed(elements):  # what is inside comes after what it's in
+        parent = el.getparent()
+        if parent is not None:
+            own[parent] += own[el]
+    return own
+
+
+def _opened(root: Element) -> set[str]:
+    """The classes and ids that scripts and links on the page name, as `.name` and `#name`."""
+    names: set[str] = set()
+    for el in root.iter(lxml.etree.Element):
+        scripts = [value for name, value in el.attrib.items() if name.startswith("on")]
+        for script in scripts:  # onclick="show('panel')"
+            for string in _STRINGS.finditer(script):
+                names.update(f"#{word}" for word in _WORD.findall(string[0]))
+        if el.tag == "script" and "json" not in (el.get("type") or ""):
+            scripts.append(el.text or "")
+        for script in scripts:
+            for string in _STRINGS.finditer(script):
+                names.update(_NAMED.findall(string[0]))
+            for by_class, called in _CALLED.findall(script):
+                names.update(f"{'.' if by_class else '#'}{word}" for word in called.split())
+        for name in _OPENS:
+            value = el.get(name) or ""
+            if name == "aria-controls":
+                names.update(f"#{word}" for word in value.split())
+            elif value[:1] in ("#", "."):
+                names.add(value.strip())
+    return names
 
 
 def _unescape(name: str) -> str:
     def one(m: re.Match) -> str:
         if m[2]:
             return m[2]
-        return chr(n) if (n := int(m[1], 16)) < 0x110000 else ""
+        # "display:none\\9" isn't "none": it was for Internet Explorer, and others skip it.
+        return chr(n) if 32 < (n := int(m[1], 16)) < 0x110000 and n != 127 else "\ufffd"
 
     return _ESCAPED.sub(one, name)
 
@@ -469,7 +557,7 @@ def _changes(tree: object, negated: bool = False) -> bool:
     """Whether what a selector matches depends on a state the page may change."""
     parts, combined = _parts(tree)
     for part in parts:
-        if isinstance(part, parser.Class) and negated:
+        if isinstance(part, parser.Class) and (negated or _PASSING.fullmatch(part.class_name)):
             return True
         if isinstance(part, parser.Pseudo) and part.ident.lower() in _STATES:
             return True
@@ -713,8 +801,12 @@ class _Sheet:
         self.page = _Page(root)
         self.parsed = [self.page.parse(rule.selector) for rule in rules]
         self.colours = True
+        self.files = any("stylesheet" in (el.get("rel") or "").lower() for el in root.iter("link"))
+        self.alike: dict[tuple[Element, str], int] = {}
+        self.opened: set[str] | None = None
+        self.lengths = _text_lengths(root)
         # For each element: the rules that match it, how specifically, and whether that may change.
-        self.matched: dict[Element, list[tuple[int, tuple[int, int, int], bool]]]
+        self.matched: dict[Element, list[tuple[int, _Weight, bool]]]
         self.matched = defaultdict(list)
         self.cascades: dict[tuple, dict[str, str]] = {}
         self.verdicts: dict[tuple, bool] = {}
@@ -737,18 +829,20 @@ class _Sheet:
         self.fixed = {name for name, values in set_to.items() if len(values) == 1}
 
         # The rules for other states and screens, by the names or the tag of what they are for.
-        self.for_name: dict[str, set[int]] = defaultdict(set)
-        self.for_tag: dict[str, list[tuple[int, object]]] = defaultdict(list)
+        self.for_name: dict[str, dict[int, _Weight]] = defaultdict(dict)
+        self.for_tag: dict[str, list[tuple[int, _Weight, object]]] = defaultdict(list)
         for order, trees in enumerate(self.parsed):
             if trees is None:
                 for name in _names_in_text(rules[order].selector):
-                    self.for_name[self.page.fold(name)].add(order)
-            for _, tree in trees or ():
+                    self.for_name[self.page.fold(name)][order] = (99, 0, 0)  # it can't be told
+            for weight, tree in trees or ():
                 names = _names(tree)
                 for name in names:
-                    self.for_name[self.page.fold(name)].add(order)
+                    known = self.for_name[self.page.fold(name)]
+                    known[order] = max(weight, known.get(order, weight))
                 if not names:
-                    self.for_tag[(_parts(tree)[0][-1].element or "*").lower()].append((order, tree))
+                    tag = (_parts(tree)[0][-1].element or "*").lower()
+                    self.for_tag[tag].append((order, weight, tree))
 
     def match(self, orders: Iterator[int]) -> None:
         for order in orders:
@@ -758,11 +852,18 @@ class _Sheet:
                     for el in elements:
                         self.matched[el].append(entry)
 
-    def values(self, el: Element, lasting: bool = False) -> dict[str, str]:
-        """What holds for an element, by the rules and its own style. `lasting`: without the rules
-        that match it only in a state it may leave."""
+    def values(
+        self,
+        el: Element,
+        lasting: bool = False,
+        also: _Match | None = None,
+    ) -> dict[str, str]:
+        """What holds for an element, by the rules and its own style. `lasting`: without what holds
+        only in a state it may leave, or until a file is read. `also`: with one more rule."""
         entries = tuple(e for e in self.matched.get(el, ()) if not (lasting and e[2]))
-        key = (entries, el.get("style"))
+        if also:
+            entries = (*entries, (*also, False))
+        key = (entries, el.get("style"), lasting)
         if key not in self.cascades:
             ranked = []
             for order, weight, _ in entries:
@@ -770,6 +871,8 @@ class _Sheet:
                 self.page.step(3 * len(rule.declarations))
                 for name, value in rule.declarations.items():
                     important = _important(value)
+                    if lasting and rule.file_follows and name in _LATER and not important:
+                        continue
                     layer = tuple(-n for n in rule.layer) if important else rule.layer
                     ranked.append(((important, False, layer, weight, order), name, value))
             for name, value in _declarations(_COMMENT.sub("", el.get("style") or "")).items():
@@ -818,32 +921,77 @@ class _Sheet:
                 values.setdefault(name, self.values(parent)[name])
         return values
 
-    def shows_with(self, order: int, values: dict[str, str], tag: str) -> bool:
-        self.page.step(10)
-        changed = dict(values)
-        for name, value in self.rules[order].declarations.items():
-            _set(changed, name, value)
-        return not self.hides_text(changed, tag)
+    def final(
+        self,
+        el: Element,
+        lasting: bool = False,
+        also: _Match | None = None,
+    ) -> dict[str, str]:
+        """The same, with variables, and without what does nothing to this element or passes."""
+        values = self.with_variables(el, self.values(el, lasting, also))
+        if self.in_a_line(el, values):
+            values = {name: v for name, v in values.items() if name not in _FOR_BOXES}
+        if any(map(_ENTERS.fullmatch, self.page.classes[el])) or any(
+            map(_ENTERS_BY.fullmatch, el.keys())
+        ):
+            values = {name: v for name, v in values.items() if name not in _MOVED}
+        return values
 
-    def in_other_states(self, el: Element) -> Iterator[tuple[int, object]]:
+    def in_other_states(self, el: Element) -> Iterator[tuple[_Match, object]]:
         """The rules that don't match an element now but may in another state, by its names, or
         with the selector that has to be tried."""
         here = {order for order, _, _ in self.matched.get(el, ())}
         names = [f".{name}" for name in self.page.classes[el]]
         names += [self.page.fold(f"#{el.get('id')}")] if el.get("id") else []
-        for order in {order for name in names for order in self.for_name.get(name, ())} - here:
-            self.page.step()
-            yield order, None
-        for order, tree in (*self.for_tag.get(el.tag, ()), *self.for_tag.get("*", ())):
+        found: dict[int, _Weight] = {}
+        for name in names:
+            for order, weight in self.for_name.get(name, {}).items():
+                self.page.step()
+                if order not in here:
+                    found[order] = max(weight, found.get(order, weight))
+        for also in found.items():
+            yield also, None
+        for order, weight, tree in (*self.for_tag.get(el.tag, ()), *self.for_tag.get("*", ())):
             self.page.step()
             if order not in here:
-                yield order, tree
+                yield (order, weight), tree
 
-    def can_show(self, el: Element, values: dict[str, str]) -> bool:
-        if any(changes for _, _, changes in self.matched[el]):
-            lasting = self.with_variables(el, self.values(el, lasting=True))
-            if not self.hides_text(lasting, el.tag):
+    def is_opened(self, el: Element) -> bool:
+        """Whether a script or link names an element, or it's one of several side by side."""
+        if self.opened is None:
+            self.opened = _opened(self.root)
+            if self.page.quirks:
+                self.opened = {name.lower() for name in self.opened}
+        classes = {
+            name
+            for name in self.page.classes[el]
+            if any(order in self.for_name.get(f".{name}", ()) for order, _, _ in self.matched[el])
+        }
+        if any(f".{name}" in self.opened for name in classes):
+            return True
+        if el.get("id") and self.page.fold(f"#{el.get('id')}") in self.opened:
+            return True
+        parent = el.getparent()
+        if parent is None or not classes or not self.lengths[el]:
+            return False
+        for name in classes:
+            key = (parent, name)
+            if key not in self.alike:
+                self.page.step(len(parent))
+                self.alike[key] = sum(
+                    name in self.page.classes.get(child, ()) and self.lengths[child] > 0
+                    for child in parent
+                )
+            if self.alike[key] > 1:
                 return True
+        return False
+
+    def can_show(self, el: Element) -> bool:
+        if any(changes or self.rules[order].file_follows for order, _, changes in self.matched[el]):
+            if not self.hides_text(self.final(el, lasting=True), el.tag):
+                return True
+        if self.is_opened(el):
+            return True
         # What a class hides is shown by a class of its own; what its tag hides, by one around it.
         by_name = any(
             order in self.for_name.get(self.page.fold(name), ())
@@ -851,8 +999,9 @@ class _Sheet:
             if self.hides_text(self.rules[order].declarations, el.tag)
             for name in (*(f".{c}" for c in self.page.classes[el]), f"#{el.get('id')}")
         )
-        for order, tree in self.in_other_states(el):
-            if self.shows_with(order, values, el.tag):
+        for also, tree in self.in_other_states(el):
+            self.page.step(10)
+            if not self.hides_text(self.final(el, also=also), el.tag):
                 if tree is None or self.page.could_match(tree, el, not by_name):
                     return True
         return False
@@ -878,10 +1027,14 @@ class _Sheet:
             own = self.values(inner) if inner in self.matched or inner.get("style") else {}
             if inner.tag in _CONTROLS:
                 own = _OF_CONTROLS | own
-            if sets_back(own) or any(
-                sets_back(self.rules[order].declarations)
-                and (tree is None or self.page.could_match(tree, inner, False))
-                for order, tree in self.in_other_states(inner)
+            if (
+                sets_back(own)
+                or (self.files and (self.page.classes[inner] or inner.get("id")))  # they may
+                or any(
+                    sets_back(self.values(inner, also=also))
+                    and (tree is None or self.page.could_match(tree, inner, False))
+                    for also, tree in self.in_other_states(inner)
+                )
             ):
                 shown.add(inner)
         return shown
@@ -889,18 +1042,14 @@ class _Sheet:
     def hidden(self) -> tuple[set[Element], set[Element]]:
         whole: set[Element] = set()
         emptied: set[Element] = set()
-        most = None
+        most = self.lengths[self.root] * 0.8
         for el in list(self.matched):
             if el.tag in ("html", "body", "head") or el.getparent() is None:
                 continue
-            values = self.with_variables(el, self.values(el))
-            if self.in_a_line(el, values):
-                values = {name: v for name, v in values.items() if name not in _FOR_BOXES}
-            if not self.hides_text(values, el.tag) or self.can_show(el, values):
+            values = self.final(el)
+            if not self.hides_text(values, el.tag) or self.can_show(el):
                 continue
-            if most is None:
-                most = _text_length(self.root) * 0.8
-            if _text_length(el) > most:
+            if self.lengths[el] > most:
                 continue
             if shown := self.shown_inside(el, values):
                 around = {parent for one in shown for parent in one.iterancestors()}
@@ -917,6 +1066,6 @@ class _Sheet:
                 whole.add(el)
         # The same for a page that is covered in parts.
         outermost = [el for el in whole if not any(a in whole for a in el.iterancestors())]
-        if outermost and sum(map(_text_length, outermost)) > most:
+        if outermost and sum(self.lengths[el] for el in outermost) > most:
             return set(), set()
         return whole, emptied

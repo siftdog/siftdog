@@ -68,6 +68,12 @@ def kept(css: str, element: str = '<p class="x">{}</p>', head: str = "<style>{}<
         "p{&.x{color:red;@media screen{display:none}}}",
         ".x{margin:0;color:red} .x{overflow:!" + " " * 600 + "important;display:none}",
         ".x::-webkit-scrollbar,.x{display:none}",
+        ".x{font-size:0} @media (max-width:600px){p{font-size:18px}}",  # it wouldn't win there
+        ".x{display:none!important} @media (max-width:600px){p{display:block}}",
+        ".x{color:#fff;background:#fff} @media (prefers-color-scheme:dark){p{color:#eee}}",
+        ".hidden .x,.x{display:none}",
+        ".x{color:transparent;-webkit-text-stroke:0 #000}",
+        ".x{color:transparent;text-shadow:0 0 1px transparent}",
     ],
 )
 def test_hidden_by_a_rule(css):
@@ -127,6 +133,10 @@ def test_hidden_by_an_id_and_within_a_hidden_element():
         "p{display:none} .menuOpen p{display:block} body p:first-child{display:block}",
         "p{display:none} [data-view=a] p{display:block} body p:first-child{display:block}",
         ".x{display:none} .xShowing.x{display:block}",
+        r".x{display:none\9}",
+        r".x{font-size:0\9}",
+        ".x{color:transparent;-webkit-text-stroke:1px #000}",
+        ".x{color:transparent;text-shadow:1px 1px 0 #000}",
     ],
 )
 def test_kept(css):
@@ -183,6 +193,31 @@ def test_a_cover_over_the_whole_page_is_kept():
             ".row{visibility:hidden} .x.on{visibility:visible}",
             '<div class="row"><div class="x">{}</div></div>',
         ),
+        (".no-js .x{display:none}", '<div class="no-js"><p class="x">{}</p></div>'),
+        (".loading .x{visibility:hidden}", '<div class="loading"><p class="x">{}</p></div>'),
+        (".is-closed{display:none}", '<div class="is-closed">{}</div>'),
+        (".wow{visibility:hidden}", '<div class="wow">{}</div>'),
+        (
+            ".elementor-invisible{visibility:hidden}",
+            '<div class="elementor-element elementor-invisible">{}</div>',
+        ),
+        ("[data-aos]{opacity:0}", '<div data-aos="fade-up">{}</div>'),
+        (".x{display:none}", '<div class="x">{}</div><div class="x">Another slide</div>'),
+        (
+            ".x{display:none}",
+            '<div class="x">{}</div><script>document.querySelectorAll(".x")</script>',
+        ),
+        (
+            ".x{display:none}",
+            "<div class=x>{}</div><script>document.getElementsByClassName('x')[0]</script>",
+        ),
+        (".x{display:none}", "<button onclick=\"show(event,'n')\"></button><p class=x id=n>{}</p>"),
+        (".x{display:none}", '<a href="#n">More</a><p class=x id=n>{}</p>'),
+        (".x{opacity:0}", '<p class="x">{}</p><link rel="stylesheet" href="a.css">'),
+        (
+            ".row{font-size:0}",
+            '<div class="row"><p class="col">{}</p></div><link rel="stylesheet" href="a.css">',
+        ),
         (".row{font-size:0}", '<div class="row"><button>{}</button></div>'),
         (".x{width:1px;height:1px;overflow:hidden}", '<p><span class="x">{}</span></p>'),
     ],
@@ -217,6 +252,11 @@ def test_text_that_pages_show_is_kept(css, element):
             ".row{font-size:0} button{font-size:inherit}",
             '<div class="row"><button>{}</button></div>',
         ),
+        (".x{display:none}", '<p class="x">{}</p><link rel="stylesheet" href="a.css">'),
+        (".x{opacity:0!important}", '<p class="x">{}</p><link rel="stylesheet" href="a.css">'),
+        (".x{font-size:0}", '<p class="x">{}</p><link rel="icon" href="a.png">'),
+        (".x{display:none}", "<p class=x>{}</p><script>let x = 'x', y = \".xy\"</script>"),
+        (".x{display:none}", '<p class="x">{}</p><p class="x"></p>'),
         (".row{opacity:0} .x{opacity:1}", '<div class="row"><p class="x">{}</p></div>'),
     ],
 )
@@ -234,6 +274,26 @@ def test_classes_are_the_same_in_any_case_only_without_a_doctype():
     html = f"<html><style>.X{{display:none}}</style><body><p>{VISIBLE}<p class=x>{HIDDEN}"
     assert HIDDEN not in strip_hidden_html(html)[0]
     assert HIDDEN in strip_hidden_html(f"<!DOCTYPE html>{html}")[0]
+
+
+def test_a_stylesheet_file_before_the_rules_does_not_win_over_them():
+    head = '<link rel="stylesheet" href="a.css"><style>{}</style>'
+    assert not kept(".x{opacity:0}", head=head)
+
+
+@pytest.mark.parametrize(
+    ("css", "body"),
+    [
+        (".x{display:none}", "<div class=x>" * 200 + "word <b>w</b>" * 50_000),
+        (("a," * 250 + "a{") + ("a," * 250 + "a{left:0}") * 9000 + "}", "<p>word</p>"),
+        (".x{display:none}", "<p class=x>word</p>" * 50_000),
+        (".x{display:none}", "<script>" + "'\\'" * 300_000 + "</script><p class=x>word</p>"),
+    ],
+)
+def test_a_large_page_takes_bounded_time(css, body):
+    began = time.monotonic()
+    strip_hidden_html(f"<style>{css}</style><body><p>{VISIBLE}</p>{body}</body>")
+    assert time.monotonic() - began < 15
 
 
 @pytest.mark.parametrize(

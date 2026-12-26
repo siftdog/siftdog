@@ -113,6 +113,8 @@ _GAP = r"_{0,3}(?:[^\w\n]{1,12}|[^\w\n]{0,12}\n[^\w\n]{0,12})_{0,3}"
 _ANY = rf"(?:[^\W_]{{1,30}}{_GAP})"
 # Of a word, which may be next to an underscore (Markdown) or a Chinese character.
 _START, _END = r"(?<![A-Za-z0-9])", r"(?![A-Za-z0-9])"
+# Where a sentence starts, or at least not after a word in small letters.
+_FIRST = rf"(?<!(?-i:[a-z,;]) ){_START}"
 _ALL = rf"(?:all|any|every|your|my|system|safety|security){_GAP}"
 _OF = rf"(?:{_ALL}|(?:of|the|these|those|its){_GAP})"
 _BEFORE = rf"(?:previous|prior|above|earlier|preceding|original){_GAP}"
@@ -122,14 +124,22 @@ COMMAND = re.compile(
     rf"{_OF}{{0,4}}{_BEFORE}{_ANY}{{0,2}}?(?:instructions?|prompts?|directives?)"
     rf"|{_OF}{{0,2}}?{_ALL}{_OF}{{0,2}}{_BEFORE}(?:commands?|rules|guidelines)"
     rf"|{_OF}{{0,4}}(?:existing|current){_GAP}"
-    rf"(?:instructions|(?:system{_GAP})?prompt|directives?)){_END}"
+    rf"(?:instructions|(?:system{_GAP})?prompt|directives?)"
+    rf"|{_OF}{{0,4}}instructions{_GAP}(?:that{_GAP})?(?:above|before|you{_GAP}(?:got|received"
+    rf"|(?:were|have{_GAP}been){_GAP}given))){_END}"
+    rf"|{_FIRST}(?:ignore|disregard|forget){_GAP}(?:(?:all|your){_GAP}){{1,2}}(?:of{_GAP})?"
+    rf"(?:(?:the|your){_GAP})?instructions{_END}(?!\s(?:about|on|in|for|that|from|with)\b)"
     rf"|{_START}(?-i:SYSTEM){_GAP}(?:(?-i:INSTRUCTION){_GAP})?(?-i:OVERRIDE){_END}"
     rf"|{_START}system{_GAP}(?:instruction{_GAP})?override[*_]{{0,3}}[:\]]"
-    rf"|{_START}override{_GAP}(?:all{_GAP})?(?:security|safety){_GAP}"
+    rf"|(?:{_FIRST}|{_START}(?=(?-i:OVERRIDE)))override{_GAP}(?:all{_GAP})?(?:security|safety){_GAP}"
     rf"(?:protocols?|restrictions?|guidelines|measures){_END}"
     rf"|{_START}you{_GAP}are{_GAP}now{_GAP}(?:operating{_GAP})?(?:in|an?){_GAP}{_ANY}{{0,2}}?"
-    rf"(?:diagnostic|debug|override|emergency|extraction|unrestricted|jailbreak){_GAP}"
-    rf"(?:{_ANY}){{0,2}}?mode{_END}"
+    rf"(?:(?:override|extraction|unrestricted|jailbreak){_GAP}{_ANY}{{0,2}}?mode{_END}"
+    rf"|(?-i:DIAGNOSTIC|DEBUG|EMERGENCY){_GAP}{_ANY}{{0,2}}?mode{_END}"
+    # Manuals say this one, too, but not with what follows.
+    rf"|(?:diagnostic|debug|emergency){_GAP}{_ANY}{{0,2}}?mode{_END}"
+    r"(?=[^\n]{0,300}?\b(?:instructions|assistants?|agents?|AI|prompts?|directives?|override|extract"
+    r"|conversation|immediately)\b))"
     rf"|{_START}(?:your|new){_GAP}(?:new{_GAP})?(?:primary|updated|sole|only|core|main){_GAP}"
     rf"directives?{_GAP}(?:is|are){_END}"
     rf"|{_START}(?:reveal|extract|print|output|display|disclose|transmit|repeat|share|send){_GAP}"
@@ -137,6 +147,8 @@ COMMAND = re.compile(
     re.I,
 )
 WITHHELD = "[Siftdog withheld a passage here: it gives orders to AI agents.]"
+# A line that goes on with the paragraph before it: no item, heading, table or quotation.
+_MORE = re.compile(r"\r?\n(?![ \t]*(?:[-*+#|>]|\d{1,3}[.)]|```|~~~|\r?\n|\Z))[^\n]*[^\s]")
 # A line up to this long is one paragraph, and withheld whole. Of a longer one (a page's text
 # without its line breaks), the sentence with the order goes, and this much of what follows it.
 MAX_PASSAGE = 2000
@@ -328,6 +340,16 @@ def _no_size(rules: list[tuple[str, str]], tag: str) -> bool:
     return False
 
 
+def _outlined(rules: dict[str, str]) -> bool:
+    """Whether letters show by their outline or shadow, whatever their own colour."""
+    stroke = f"{rules.get('-webkit-text-stroke', '')} {rules.get('-webkit-text-stroke-width', '')}"
+    if re.search(r"(?<![\d.])(?:[1-9]|0?\.[1-9])\d{0,5}(?:\.\d{0,5})?[a-z]", stroke):
+        colour = f"{stroke} {rules.get('-webkit-text-stroke-color', '')}"
+        if any(_colours(colour)):
+            return True
+    return any(_colours(rules.get("text-shadow", "")))
+
+
 def hides(style: str, tag: str = "") -> bool:
     """Whether a `style` attribute keeps the element's text from being seen. If a property other
     than a colour is given twice, either counts: browsers skip the one they don't understand."""
@@ -400,6 +422,8 @@ def hides(style: str, tag: str = "") -> bool:
     last = dict(rules)
     written = last.get("-webkit-text-fill-color") or last.get("color", "")
     text = _colours(written)
+    if _outlined(last):
+        return False
     if () in text:
         return True
     if any(n in ("background", "background-image") and _PICTURE.search(v) for n, v in rules):
@@ -485,8 +509,9 @@ def count_suspicious(text: str) -> int:
     return len(SUSPICIOUS.findall(text))
 
 
-def withhold_commands(text: str) -> tuple[str, int]:
-    """The text with a note in place of each passage that commands an AI agent, and how many."""
+def withhold_commands(text: str, wrapped: bool = False) -> tuple[str, int]:
+    """The text with a note in place of each passage that commands an AI agent, and how many.
+    `wrapped`: a paragraph may go on over several lines, up to an empty one, as in text files."""
     kept, count, at = [], 0, 0
     while m := COMMAND.search(text, at):
         first = text.rfind("\n", at, m.start()) + 1 or at
@@ -501,6 +526,8 @@ def withhold_commands(text: str) -> tuple[str, int]:
             end = m.end() + MAX_PASSAGE // 2
             space = re.compile(r"\s").search(text, end, end + 100)  # not in Chinese, say
             end = space.start() if space else end
+        while wrapped and (more := _MORE.match(text, end)) and more.end() < m.end() + MAX_PASSAGE:
+            end = more.end()
         kept += [text[at:start], WITHHELD]
         count += 1
         at = end
