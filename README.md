@@ -494,7 +494,8 @@ allows only on localhost (or with `ALLOW_NO_AUTH=true`).
 | `/map`     | List a site's URLs without content | same traversal parameters as `/crawl` |
 
 `/extract` returns a page's main content. Where little of a page looks like an article, as on lists,
-profiles and landing pages, that is all of its text but the header, menus, footer and comments. `advanced`
+profiles and landing pages, that is all of its text but the header, menus, footer and comments. Reader
+comments are left out, unless a page has little else, as in many forums. `advanced`
 extraction depth keeps more of what surrounds the main content, menus included.
 
 Besides web pages, Siftdog reads plain text, XML, JSON, Markdown and YAML files. Plain text, JSON,

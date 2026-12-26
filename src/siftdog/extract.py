@@ -59,6 +59,9 @@ MIN_PAGE_TEXT = 250
 # finds, trafilatura's reading is returned.
 LITTLE = 500
 LESS = 0.5
+# When fewer than FEW characters are found without the reader comments, and more than this many
+# times as much with them, they are what the page is for: many forums mark up a thread as comments.
+MUCH_MORE = 2
 # Elements that don't start a line of their own.
 _INLINE = frozenset(
     "a abbr b bdi bdo big cite code data dfn em font i ins kbd label mark q s samp small span"
@@ -176,12 +179,11 @@ def _extract(
 
     url = redact(page.url)  # trafilatura logs it when a page has no content
     shown = without_elements(html, unshown=sanitize, menus=not advanced)
-    found = _main_lines(shown, url, fmt=fmt, advanced=advanced) if reader == "htmlsift" else None
-    content = found or ""
-    if len(content) < LITTLE:
-        other = _by_trafilatura(shown, url, fmt=fmt, advanced=advanced)
-        if not content or len(content) < LESS * len(other):
-            content = other
+    content = _read(shown, url, fmt=fmt, advanced=advanced, reader=reader)
+    if len(content) < FEW and _may_be_a_thread(shown):
+        thread = _read(shown, url, fmt=fmt, advanced=advanced, reader=reader, comments=True)
+        if len(thread) > MUCH_MORE * len(content):
+            content = thread
     main_text = len(content)
     if gauge:  # the two readings differ: the strict one can find more
         strict = trafilatura.extract(shown, url=url, favor_precision=True) or ""
@@ -206,7 +208,34 @@ def _extract(
     )
 
 
-def _main_lines(html: str, url: str, *, fmt: str, advanced: bool) -> str | None:
+def _read(
+    shown: str, url: str, *, fmt: str, advanced: bool, reader: str, comments: bool = False
+) -> str:
+    """The main content of a page, without its reader comments unless `comments`."""
+    content = ""
+    if reader == "htmlsift":
+        content = _main_lines(shown, url, fmt=fmt, advanced=advanced, comments=comments) or ""
+    if len(content) < LITTLE:
+        other = _by_trafilatura(shown, url, fmt=fmt, advanced=advanced, comments=comments)
+        if not content or len(content) < LESS * len(other):
+            content = other
+    return content
+
+
+def _may_be_a_thread(html: str) -> bool:
+    """Whether a page has what looks like reader comments and no article that they are about. A page
+    too large for htmlsift isn't read twice."""
+    try:
+        tree = parse_html(html)
+    except (ValueError, lxml.etree.ParserError):
+        return False
+    if not mainlines.fits(tree) or not _drop_comments(tree):
+        return False
+    articles = ("".join(el.itertext()) for el in tree.iter("article"))
+    return all(len(" ".join(text.split())) < MIN_PAGE_TEXT for text in articles)
+
+
+def _main_lines(html: str, url: str, *, fmt: str, advanced: bool, comments: bool) -> str | None:
     """htmlsift's reading of a page; None if the page is too large for it, or it fails."""
     try:
         tree = parse_html(html)
@@ -217,7 +246,8 @@ def _main_lines(html: str, url: str, *, fmt: str, advanced: bool) -> str | None:
             return None
         # trafilatura leaves these out by itself.
         _drop_footers(tree)
-        _drop_comments(tree)
+        if not comments:
+            _drop_comments(tree)
         mainlines.prepare(tree)
         html = lxml.html.tostring(tree, encoding="unicode")
         return mainlines.main_lines(html, fmt=fmt, more=advanced)
@@ -226,7 +256,7 @@ def _main_lines(html: str, url: str, *, fmt: str, advanced: bool) -> str | None:
         return None
 
 
-def _by_trafilatura(shown: str, url: str, *, fmt: str, advanced: bool) -> str:
+def _by_trafilatura(shown: str, url: str, *, fmt: str, advanced: bool, comments: bool) -> str:
     """trafilatura's reading of a page, or all of the page's text if it finds little."""
     content = trafilatura.extract(
         shown,
@@ -242,15 +272,15 @@ def _by_trafilatura(shown: str, url: str, *, fmt: str, advanced: bool) -> str:
     )
     content = (content or "").strip()
     if len(content) < FEW:
-        text = _page_text(shown)
+        text = _page_text(shown, comments=comments)
         if len(text) >= MIN_PAGE_TEXT and len(content) < SMALL_SHARE * len(text):
             content = text
     return _with_code_lines(content, shown, fence=fmt == "markdown")
 
 
-def _page_text(html: str) -> str:
-    """All text of a page but its header, menus, footer and reader comments: a line for each block
-    and each table row, and code as it is written."""
+def _page_text(html: str, *, comments: bool) -> str:
+    """All text of a page but its header, menus, footer and, unless `comments`, reader comments: a
+    line for each block and each table row, and code as it is written."""
     try:
         tree = parse_html(html)
     except (ValueError, lxml.etree.ParserError):
@@ -261,7 +291,8 @@ def _page_text(html: str) -> str:
     lxml.etree.strip_elements(
         tree, "head", "nav", "footer", "script", "style", lxml.etree.Comment, with_tail=False
     )
-    _drop_comments(tree)
+    if not comments:
+        _drop_comments(tree)
     for row in list(tree.iter("tr")):
         _join_cells(row)
     parts, in_pre = [], 0
@@ -282,14 +313,16 @@ def _drop_footers(tree: lxml.html.HtmlElement) -> None:
     lxml.etree.strip_elements(tree, "siftdog-footer", with_tail=False)
 
 
-def _drop_comments(tree: lxml.html.HtmlElement) -> None:
-    """Take reader comments out of a page."""
+def _drop_comments(tree: lxml.html.HtmlElement) -> bool:
+    """Take reader comments out of a page. Returns whether there were any."""
+    found = False
     for el in tree.xpath("//*[@id or @class][not(self::html or self::body)]"):
         if _COMMENTS.search(f"{el.get('id', '')} {el.get('class', '')}") and (
             el.find(".//h1") is None and el.find(".//main") is None
         ):
-            el.tag = "siftdog-comments"
+            el.tag, found = "siftdog-comments", True
     lxml.etree.strip_elements(tree, "siftdog-comments", with_tail=False)
+    return found
 
 
 def _with_code_lines(content: str, html: str, *, fence: bool) -> str:
