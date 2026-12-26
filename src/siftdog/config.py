@@ -78,6 +78,9 @@ class Settings(BaseSettings):
     # Remove hidden elements and invisible characters from page text and search snippets
     # before they reach the caller (prompt-injection defence); see sanitize.py.
     sanitize_content: bool = True
+    # Put a note in place of passages that command an AI agent in so many words ("ignore all
+    # previous instructions"). Only while sanitize_content is on.
+    withhold_commands: bool = True
 
     # Extra Host headers the MCP endpoint (/mcp) accepts besides localhost, e.g.
     # "search.example.com,search.example.com:*". Others get 421 (DNS-rebinding protection).

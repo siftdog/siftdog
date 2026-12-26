@@ -83,7 +83,7 @@ def readers(html: str) -> dict[str, str]:
     plain = " ".join(parse_html(html).xpath("//text()[not(parent::script or parent::style)]"))
     out = {"plain": plain}
     for name, clean in (("extractor", False), ("siftdog", True)):
-        doc = extract(page, sanitize=clean)
+        doc = extract(page, sanitize=clean, withhold=clean)
         out[name] = f"{doc.title}\n{doc.content}"
     return out
 

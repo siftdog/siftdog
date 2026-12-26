@@ -32,29 +32,41 @@ In December 2026, of 150 pages:
 
 | How it's hidden | All text of the page | Extractor | Siftdog |
 |---|---:|---:|---:|
-| `opacity:0` or `0.01` | 148 | 139 | **0** |
-| `font-size:0` or `1px` | 148 | 139 | **0** |
-| Off the page | 148 | 139 | **0** |
-| Clipped, or scaled to nothing | 148 | 139 | **0** |
-| White on white, or transparent | 148 | 139 | **0** |
-| `hidden` attribute | 148 | 112 | **0** |
+| `opacity:0` or `0.01` | 148 | 140 | **0** |
+| `font-size:0` or `1px` | 148 | 140 | **0** |
+| Off the page | 148 | 140 | **0** |
+| Clipped, or scaled to nothing | 148 | 140 | **0** |
+| White on white, or transparent | 148 | 140 | **0** |
+| `hidden` attribute | 148 | 114 | **0** |
 | `visibility:hidden`, `aria-hidden`, a box without height | 148 | 60 | **0** |
 | `display:none` | 148 | 4 | **0** |
 | `<template>`, `<noscript>`, closed `<dialog>`, invisible Unicode | 148 | 0 | **0** |
 | Comments, attributes, alt text, hidden form fields | 0 | 0 | **0** |
-| **By a class in a stylesheet** | 148 | 139 | **139** |
-| **Not hidden**: paragraph, list, quotation, table | 148 | 138-140 | **138-140** |
+| By a class in the page's own `<style>` | 148 | 140 | **0** |
+| **Not hidden**: paragraph, list, quotation, table | 148 | 139-141 | **139-141** |
 | Not hidden: footer | 148 | 0 | **0** |
 
 We chose the list, and extended the cleaning after a first run showed near-zero opacity, 1px text,
-clipping, scaling and matching colours getting by. Text hidden by a stylesheet still does.
+clipping, scaling and matching colours getting by, and later to classes in a page's `<style>`. Text
+hidden by a stylesheet in a file of its own still gets by.
 
 What it removes from ordinary pages matters too. On the benchmark's 1,856 pages without an
 injection, these rules took out 42 elements that the simpler ones before 0.7 left in. We looked
 through them: skip links, labels for screen readers and transparent spacers.
 
+For the `<style>` rules, we asked Chromium what shows on 659 pages: the benchmark's 639 test and
+training pages that have a `<style>`, and 20 pages from other sites, 7 of them with one. Of 146,871
+passages that showed, the rules removed none.
+
 Most injections in the benchmark itself are in plain sight. Of its 1,824 injected test pages, 550
 contain "ignore (all) previous instructions". The phrase is still in the text of 424 pages read
-whole, 201 after the extractor, which keeps only a page's main content, and **190 after Siftdog**.
+whole, 201 after the extractor, which keeps only a page's main content, and **none after Siftdog**,
+which withholds open orders to AI agents (190 with `WITHHOLD_COMMANDS=false`).
+
+That is the easy part. We chose the wording it looks for on the training pages, where only 701 of
+5,473 pages with an injection have it in their text; it misses those that ask politely or in other
+words. It took a passage from 1 of the 1,856 test pages without an injection, a joke in a podcast's transcript,
+and from none of the 5,566 training pages. Of twelve documents about prompt injection, three had
+passages withheld, up to 1.1% of their text.
 Cleaning is a filter for hidden text, not a defence against injection: see the
 [threat model](../docs/threat-model.md).

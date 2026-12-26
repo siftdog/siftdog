@@ -1,10 +1,12 @@
 """Turn fetched HTML into clean markdown/text, plus the images and links on the page."""
 
+import json
+import logging
 import re
 import warnings
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from urllib.parse import urldefrag, urljoin
+from urllib.parse import urldefrag, urljoin, urlsplit
 
 import lxml.etree
 
@@ -15,9 +17,18 @@ with warnings.catch_warnings():
     import trafilatura
 
 from .audit import note_sanitized
-from .fetch import Page, is_plain
+from .fetch import Page, is_data, is_plain
 from .leaks import redact
-from .sanitize import Report, count_suspicious, parse_html, strip_hidden_html, strip_invisible
+from .sanitize import (
+    Report,
+    count_suspicious,
+    parse_html,
+    strip_hidden_html,
+    strip_invisible,
+    withhold_commands,
+)
+
+log = logging.getLogger(__name__)
 
 # Of each kind, from one page: /crawl and /map check every link against the key's rules, and a page
 # can hold hundreds of thousands.
@@ -55,10 +66,13 @@ def extract(
     fmt: str = "markdown",
     advanced: bool = False,
     sanitize: bool = True,
+    withhold: bool = False,
     note: bool = True,
 ) -> Document:
     """Extract a page. With `sanitize` (SANITIZE_CONTENT), hidden elements and invisible
-    characters are removed first; see sanitize.py. With `note`, what that found goes in the
+    characters are removed first; see sanitize.py. With `withhold` too (WITHHOLD_COMMANDS),
+    passages that command an AI agent are replaced by a note, but not in JSON and YAML, which
+    programs read. With `note`, what that found goes in the
     audit record now; without, it waits in `Document.sanitized`, for a caller that may read the
     page twice (from its HTML, then rendered) to note only the reading it returns."""
     report = Report()
@@ -71,11 +85,34 @@ def extract(
         doc.title, n_title = strip_invisible(doc.title)
         report.invisible_chars = n_content + n_title
         report.suspicious_phrases = count_suspicious(doc.content)
+        if withhold and not _for_programs(page):
+            doc.content, n_content = withhold_commands(
+                doc.content, wrapped=is_plain(page.content_type)
+            )
+            doc.title, n_title = withhold_commands(doc.title)
+            report.withheld_passages = n_content + n_title
         if report:
             doc.sanitized = report.as_dict()
             if note:
                 doc.note_sanitized()
     return doc
+
+
+def _for_programs(page: Page) -> bool:
+    """Whether a page is JSON or YAML, which hosts of raw files send as plain text."""
+    if not is_plain(page.content_type):
+        return False
+    if is_data(page.content_type):
+        return True
+    if urlsplit(page.url).path.lower().endswith((".json", ".yaml", ".yml")):
+        return True
+    if page.html.lstrip()[:1] not in ("{", "["):
+        return False
+    try:
+        json.loads(page.html)
+    except (ValueError, RecursionError):
+        return False
+    return True
 
 
 def _extract(page: Page, html: str, *, fmt: str, advanced: bool) -> Document:
@@ -97,16 +134,27 @@ def _extract(page: Page, html: str, *, fmt: str, advanced: bool) -> Document:
     # extensive=False: take dates only from structured markup (meta tags, JSON-LD, <time>, the
     # URL). Extensive search guesses from free text and footers, which on reference pages
     # yields confident nonsense (docs.python.org's 3.14 notes came back as 2010-03-14).
-    meta = trafilatura.extract_metadata(html, default_url=url, extensive=False)
+    try:
+        meta = trafilatura.extract_metadata(html, default_url=url, extensive=False)
+    except (ValueError, OverflowError) as e:  # a date with a time zone of 30 hours, for one
+        log.info("no metadata for %s: %s", url, type(e).__name__)
+        meta = None
     images, links = _images_and_links(page.url, html)
     return Document(
         url=page.url,
-        title=(meta.title if meta and meta.title else ""),
+        title=(meta.title or "") if meta else _title(html),
         content=(content or "").strip(),
         published_date=(meta.date if meta else None),
         images=images,
         links=links,
     )
+
+
+def _title(html: str) -> str:
+    try:
+        return " ".join((parse_html(html).findtext(".//title") or "").split())
+    except (ValueError, lxml.etree.ParserError):
+        return ""
 
 
 def _images_and_links(url: str, html: str) -> tuple[list[str], list[str]]:
