@@ -38,7 +38,7 @@ MAX_LINK = 8_000  # characters; browsers and servers rarely take more
 MAX_LINK_TEXT = 1_000_000
 
 # Blank lines a file starts with; not the first line's indent, which means something in YAML.
-_BLANK_START = re.compile(r"\A(?:[ \t]*+\r?\n)++")
+_BLANK_START = re.compile(r"\A(?:[ \t]*+\r?\n)+")
 
 
 @dataclass

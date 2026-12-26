@@ -41,9 +41,10 @@ MAX_STEPS = 4_000_000  # of matching rules to elements: a few seconds
 _COMMENT = re.compile(r"/\*.*?(?:\*/|\Z)", re.S)
 # Comments, strings and addresses, whichever starts first: each may have in it what starts another.
 # One that isn't closed ends with its line, or the text, so that nothing is read twice.
+# (?>(...)*) rather than (...)*+, which Python before 3.11.5 can end in the wrong place.
 _TOKEN = re.compile(
-    r"(/\*.*?(?:\*/|\Z))|\"(?:[^\"\\\n]|\\.)*+\"?|'(?:[^'\\\n]|\\.)*+'?"
-    r"|\burl\(\s*+(?![\"'])(?:[^)\\]|\\.)*+\)?",
+    r"(/\*.*?(?:\*/|\Z))|\"(?>(?:[^\"\\\n]|\\.)*)\"?|'(?>(?:[^'\\\n]|\\.)*)'?"
+    r"|\burl\(\s*+(?![\"'])(?>(?:[^)\\]|\\.)*)\)?",
     re.S | re.I,
 )
 _IN_STRING = str.maketrans("", "", "{};")
@@ -166,7 +167,7 @@ _ENTERS = re.compile(
 )
 _ENTERS_BY = re.compile(r"data-(?:aos|sal|animat\w*|scroll|reveal|sr-id|wow-.*)")
 # How scripts name an element: `$(".panel")`, `classList.remove("panel")`, `getElementById("a")`.
-_STRINGS = re.compile(r"\"(?:[^\"\\\n]|\\.)*+\"?|'(?:[^'\\\n]|\\.)*+'?|`[^`]*+`?")
+_STRINGS = re.compile(r"\"(?>(?:[^\"\\\n]|\\.)*)\"?|'(?>(?:[^'\\\n]|\\.)*)'?|`[^`]*+`?")
 _NAMED = re.compile(r"[.#]-?[A-Za-z_][\w-]*")
 _CALLED = re.compile(
     r"(?:getElementById|(getElementsByClassName|classList\.\w+|(?:add|remove|toggle|has)Class))"

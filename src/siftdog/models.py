@@ -3,7 +3,7 @@ Tavily clients (tavily-python, LangChain's TavilySearch, etc.) work by changing 
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, FailFast, Field
+from pydantic import BaseModel, Field
 
 Topic = Literal["general", "news"]
 TimeRange = Literal["day", "week", "month", "year", "d", "w", "m", "y"]
@@ -15,8 +15,9 @@ RenderJs = bool | Literal["auto"]
 
 
 # Bodies are checked before the key is, and by default each bad item of a list gets an error of its
-# own: 1 MB of them took the server seconds. FailFast stops at the first.
-Texts = Annotated[list[str], FailFast(), Field(max_length=10_000)]
+# own: 1 MB of them took the server seconds. fail_fast stops at the first. Set in Field, because
+# pydantic's FailFast() can't be hashed, which `str | Texts` needs before Python 3.11.9 and 3.12.3.
+Texts = Annotated[list[str], Field(fail_fast=True, max_length=10_000)]
 # Where a page's text came from in the end, when its address led elsewhere: for the MCP tools, which
 # show it. Not part of the REST answer, whose fields are Tavily's.
 ReadFrom = Annotated[str | None, Field(exclude=True)]
