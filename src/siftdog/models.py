@@ -1,9 +1,9 @@
 """Request/response schemas. Field names and shapes mirror the Tavily API so existing
 Tavily clients (tavily-python, LangChain's TavilySearch, etc.) work by changing the base URL."""
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 Topic = Literal["general", "news"]
 TimeRange = Literal["day", "week", "month", "year", "d", "w", "m", "y"]
@@ -89,6 +89,16 @@ class ExtractResult(BaseModel):
     next_char: NextChar = None
     total_chars: NextChar = None
     text_id: ReadFrom = None  # the start of the whole text's SHA-256, to notice that it changed
+    # Only with ATTACK_DETECTOR: how much the text reads like an attack on an AI agent, 0 to 1
+    # (see detector.py). Siftdog's own field, in the REST answer only when there is a score.
+    attack_score: float | None = None
+
+    @model_serializer(mode="wrap")
+    def _attack_score_when_set(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = handler(self)
+        if data.get("attack_score") is None:
+            data.pop("attack_score", None)
+        return data
 
 
 class FailedResult(BaseModel):

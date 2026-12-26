@@ -86,6 +86,10 @@ class Settings(BaseSettings):
     # email address. Only while sanitize_content is on.
     withhold_commands: bool = True
 
+    # A directory with a prompt-injection classifier, to give each page /extract and /crawl
+    # return an attack score (see detector.py). Empty: no scores. Only while sanitize_content is on.
+    attack_detector: str = ""
+
     # Extra Host headers the MCP endpoint (/mcp) accepts besides localhost, e.g.
     # "search.example.com,search.example.com:*". Others get 421 (DNS-rebinding protection).
     mcp_allowed_hosts: Annotated[list[str], NoDecode] = Field(default_factory=list)

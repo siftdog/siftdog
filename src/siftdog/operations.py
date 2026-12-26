@@ -152,6 +152,8 @@ async def read_page(
             agent=policy.name,
             patience=patience,
             gauge=gauge,
+            attacks=True,
+            withhold_score=policy.withhold_attack_score,
         )
 
     try:
@@ -365,6 +367,7 @@ async def _extract(
             raw_content=doc.content,
             images=doc.images if req.include_images else [],
             read_from=doc.url,
+            attack_score=doc.attack_score,
         )
 
     async with metered(service.meter, policy, "extract", req, len(urls)) as count:
@@ -465,7 +468,10 @@ async def _crawl(
         base_url=base_url,
         results=[
             ExtractResult(
-                url=d.url, raw_content=d.content, images=d.images if req.include_images else []
+                url=d.url,
+                raw_content=d.content,
+                images=d.images if req.include_images else [],
+                attack_score=d.attack_score,
             )
             for d in docs
         ],

@@ -17,6 +17,7 @@ Policies come from a TOML file named by POLICY_FILE, or the same TOML inline in 
     allow_rendering = false         # pages are read from their HTML only (see render.py)
     max_crawl_pages = 20
     leak_checks = "block"           # or "record" or "off"; see leaks.py
+    withhold_attack_score = 0.9     # with ATTACK_DETECTOR; see detector.py
 
 A [keys.<name>] section gives its rules to the keys `siftdog keys create <name>` made (KEY_STORE,
 see keys.py). It can instead hold a key of its own, `key_sha256 = "<hex sha256 of the key>"` (or
@@ -65,6 +66,7 @@ _FIELDS = {
     "daily_requests",
     "max_crawl_pages",
     "leak_checks",
+    "withhold_attack_score",
 }
 LEAK_CHECKS = ("block", "record", "off")
 
@@ -149,6 +151,9 @@ class Policy:
     max_crawl_pages: int | None = None
     # A request with a known credential format in it: refuse it, only record it, or don't look.
     leak_checks: str = "block"
+    # With ATTACK_DETECTOR: parts of a page that score this or more as an attack on AI agents are
+    # withheld from this key (see detector.py). None withholds nothing by score.
+    withhold_attack_score: float | None = None
     key_id: str | None = None  # the public ID of the KEY_STORE key that called, for the audit log
 
     def allows_host(self, host: str) -> bool:
@@ -221,6 +226,11 @@ def parse_policy(name: str, raw: dict[str, Any], base: Policy = UNRESTRICTED) ->
         if raw["leak_checks"] not in LEAK_CHECKS:
             raise PolicyError(f"[{name}]: leak_checks must be one of {', '.join(LEAK_CHECKS)}")
         values["leak_checks"] = raw["leak_checks"]
+    if "withhold_attack_score" in raw:
+        score = raw["withhold_attack_score"]
+        if isinstance(score, bool) or not isinstance(score, int | float) or not 0 < score <= 1:
+            raise PolicyError(f"[{name}]: withhold_attack_score must be over 0 and at most 1")
+        values["withhold_attack_score"] = float(score)
     for key in ("requests_per_minute", "daily_requests", "max_crawl_pages"):
         if key in raw:
             n = raw[key]

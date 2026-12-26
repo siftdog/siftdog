@@ -21,6 +21,7 @@ with warnings.catch_warnings():
 
 from . import mainlines
 from .audit import note_sanitized
+from .detector import NOTED_FROM, Scores, check
 from .fetch import Page, is_data, is_plain
 from .leaks import redact
 from .sanitize import (
@@ -90,13 +91,16 @@ class Document:
     published_date: str | None = None
     images: list[str] = field(default_factory=list)
     links: list[str] = field(default_factory=list)
-    sanitized: dict[str, int] = field(default_factory=dict)  # what sanitizing found, if anything
+    sanitized: dict[str, float] = field(default_factory=dict)  # what sanitizing found, if anything
     # The passages closest to a search's query, and how close, when asked for (see extractor.py).
     passages: list[str] = field(default_factory=list)
     relevance: float = 0.0
     # With `gauge`: how many characters look like the page's main content on a strict reading, which
     # menus and cards don't. `content` can be much longer.
     main_text: int = 0
+    # With ATTACK_DETECTOR, where asked for: how much the text reads like an attack on an AI
+    # agent, 0 to 1 (see detector.py).
+    attack_score: float | None = None
 
     def note_sanitized(self) -> None:
         """Put what sanitizing found in the audit record (`extract` does, unless told not to)."""
@@ -114,6 +118,8 @@ def extract(
     note: bool = True,
     gauge: bool = False,
     reader: str = "htmlsift",
+    scores: Scores | None = None,
+    withhold_score: float | None = None,
 ) -> Document:
     """Extract a page. With `sanitize` (SANITIZE_CONTENT), hidden elements and invisible
     characters are removed first; see sanitize.py. With `withhold` too (WITHHOLD_COMMANDS),
@@ -122,7 +128,9 @@ def extract(
     audit record now; without, it waits in `Document.sanitized`, for a caller that may read the
     page twice (from its HTML, then rendered) to note only the reading it returns. With `gauge`,
     `Document.main_text` tells it which of the two found the page's main content. `reader`
-    (PAGE_READER) "trafilatura" leaves htmlsift out."""
+    (PAGE_READER) "trafilatura" leaves htmlsift out. With `scores` (ATTACK_DETECTOR) and `sanitize`,
+    the text gets an attack score, and with `withhold_score` (a key's policy) the parts that
+    score that or more are withheld; not JSON and YAML."""
     report = Report()
     html = page.html
     if sanitize and not is_plain(page.content_type):
@@ -143,8 +151,15 @@ def extract(
             doc.content, asked = withhold_requests(doc.content, wrapped=is_plain(page.content_type))
             doc.title, asked_in_title = withhold_requests(doc.title)
             report.withheld_passages = n_content + n_title + asked + asked_in_title
-        if report:
+        if scores is not None and doc.content and not _for_programs(page):
+            doc.content, score, withheld = check(doc.content, scores, withhold_score)
+            doc.attack_score = round(score, 3)
+            report.withheld_passages += withheld
+        flagged = doc.attack_score is not None and doc.attack_score >= NOTED_FROM
+        if report or flagged:
             doc.sanitized = report.as_dict()
+            if flagged:
+                doc.sanitized["attack_score"] = doc.attack_score
             if note:
                 doc.note_sanitized()
     return doc
