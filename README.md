@@ -493,6 +493,10 @@ allows only on localhost (or with `ALLOW_NO_AUTH=true`).
 | `/crawl`   | Crawl a site and return page content | `url`, `max_depth`, `max_breadth`, `limit`, `select_paths`, `exclude_paths`, `select_domains`, `exclude_domains`, `allow_external`, `format`, `render_js` |
 | `/map`     | List a site's URLs without content | same traversal parameters as `/crawl` |
 
+`/extract` returns a page's main content. Where little of a page looks like an article, as on lists,
+profiles and landing pages, that is all of its text but the header, menus, footer and comments. `advanced`
+extraction depth keeps more of what surrounds the main content, menus included.
+
 Besides web pages, Siftdog reads plain text, XML, JSON, Markdown and YAML files. Plain text, JSON,
 Markdown and YAML come back as they are written, without a title or links. Other types, such as PDFs
 and images, are refused.
@@ -727,6 +731,9 @@ removes it before page text reaches the caller, for search (`advanced` and raw c
   `display:none`, `visibility:hidden`, next to no opacity, font size or box size, clipping or
   scaling to nothing, positions far off the page, and text that is transparent or in the colour of
   its own background. Popovers are dropped too.
+- **Text a browser never shows** isn't used either, also on pages with little other text: what's in
+  `<noscript>`, closed `<dialog>`s and the fallbacks of frames, videos and `<object>`s, and copies of
+  the article in a page's structured data.
 - **The page's own `<style>` elements count as well**, so text hidden by a class or an id goes the
   same way. It's kept where the page has a rule that shows it in another state or on another screen
   (tabs, menus, `@media`), where it's hidden only in a state it may leave (`:not(.active)`,
@@ -756,8 +763,7 @@ sites (menus, dialogs); `suspicious_phrases` is the signal worth alerting on.
 [Measured](evals/README.md#cleaning-how-much-hidden-text-gets-by) on 150 pages with the same text hidden
 in 25 ways, two of them by a class in a `<style>`: none got it through.
 
-Limits: stylesheets in files of their own (most sites' are), article text that a nearly empty page keeps in
-its structured data, comments and hidden HTML in a Markdown file (it's returned as written), text coloured like the background of another
+Limits: stylesheets in files of their own (most sites' are), comments and hidden HTML in a Markdown file (it's returned as written), text coloured like the background of another
 element and content a page's scripts change aren't detected, and neither is an instruction in
 plain sight that isn't worded as an open order. Scripts' changes are seen on pages that are [rendered](#javascript-rendering), which
 are checked as their scripts leave them. Text is kept where a style is also how pages show things: boxes a carousel has moved a few
@@ -770,7 +776,9 @@ still treat fetched text as untrusted data, not instructions.
 Some pages arrive as an empty shell, and their scripts fetch and write the text afterwards. Read
 from its HTML, such a page gives little or nothing. With a browser configured (`BROWSER_URL`),
 `/extract` and `/crawl` give a page to Chromium when its HTML has fewer than 500 characters of
-text and the page has scripts, and read the text the scripts leave. Other pages are read from
+text, or little that looks like main content, and the page has scripts. They then read the text the
+scripts leave, and return the reading with more main content, or
+the longer one if neither has much. Other pages are read from
 their HTML as before, at the same speed. The Docker Compose files include the browser.
 
 `render_js` in the request decides per call: `"auto"` (the default) as above, `true` to render

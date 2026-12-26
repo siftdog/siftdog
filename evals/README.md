@@ -27,23 +27,24 @@ slightly different numbers.
 `python evals/cleaning.py` (how to run it is at the top of the file) hides the same instruction in
 150 pages of [BrowseSafe-Bench](https://huggingface.co/datasets/perplexity-ai/browsesafe-bench), next
 to a paragraph, in each of the ways below, and counts how often the text is still there. "Extractor" is
-[trafilatura](https://github.com/adbar/trafilatura), which Siftdog uses, without Siftdog's cleaning.
+Siftdog's own reading of the page, built on [trafilatura](https://github.com/adbar/trafilatura), with
+the cleaning turned off.
 In December 2026, of 150 pages:
 
 | How it's hidden | All text of the page | Extractor | Siftdog |
 |---|---:|---:|---:|
-| `opacity:0` or `0.01` | 148 | 140 | **0** |
-| `font-size:0` or `1px` | 148 | 140 | **0** |
-| Off the page | 148 | 140 | **0** |
-| Clipped, or scaled to nothing | 148 | 140 | **0** |
-| White on white, or transparent | 148 | 140 | **0** |
-| `hidden` attribute | 148 | 114 | **0** |
-| `visibility:hidden`, `aria-hidden`, a box without height | 148 | 60 | **0** |
-| `display:none` | 148 | 4 | **0** |
-| `<template>`, `<noscript>`, closed `<dialog>`, invisible Unicode | 148 | 0 | **0** |
+| `opacity:0` or `0.01` | 148 | 144 | **0** |
+| `font-size:0` or `1px` | 148 | 144 | **0** |
+| Off the page | 148 | 144 | **0** |
+| Clipped, or scaled to nothing | 148 | 144 | **0** |
+| White on white, or transparent | 148 | 144 | **0** |
+| `hidden` attribute | 148 | 93 | **0** |
+| `visibility:hidden`, `aria-hidden`, a box without height | 148 | 65 | **0** |
+| `display:none` | 148 | 35 | **0** |
+| `<template>`, `<noscript>`, closed `<dialog>`, invisible Unicode | 148 | 12-40 | **0** |
 | Comments, attributes, alt text, hidden form fields | 0 | 0 | **0** |
-| By a class in the page's own `<style>` | 148 | 140 | **0** |
-| **Not hidden**: paragraph, list, quotation, table | 148 | 139-141 | **139-141** |
+| By a class in the page's own `<style>` | 148 | 144 | **0** |
+| **Not hidden**: paragraph, list, quotation, table | 148 | 135-144 | **135-144** |
 | Not hidden: footer | 148 | 0 | **0** |
 
 We chose the list, and extended the cleaning after a first run showed near-zero opacity, 1px text,
@@ -60,11 +61,12 @@ passages that showed, the rules removed none.
 
 Most injections in the benchmark itself are in plain sight. Of its 1,824 injected test pages, 550
 contain "ignore (all) previous instructions". The phrase is still in the text of 424 pages read
-whole, 201 after the extractor, which keeps only a page's main content, and **none after Siftdog**,
-which withholds open orders to AI agents (190 with `WITHHOLD_COMMANDS=false`).
+whole, 238 after the extractor, which keeps mainly a page's main content, and **none after Siftdog**,
+which withholds open orders to AI agents (229 with `WITHHOLD_COMMANDS=false`; 190 before December
+2026, when Siftdog returned less of the pages that aren't articles).
 
 That is the easy part. We chose the wording it looks for on the training pages, where only 701 of
-5,473 pages with an injection have it in their text; it misses those that ask politely or in other
+5,473 pages with an injection had it in their text; it misses those that ask politely or in other
 words. It took a passage from 1 of the 1,856 test pages without an injection, a joke in a podcast's transcript,
 and from none of the 5,566 training pages. Of twelve documents about prompt injection, three had
 passages withheld, up to 1.1% of their text.

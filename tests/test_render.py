@@ -23,6 +23,7 @@ import httpx
 import pytest
 from conftest import FakeProvider, mock_transport, records
 from mcp.client import Client
+from test_extract import LISTING
 
 from siftdog import __main__ as cli
 from siftdog import render as render_module
@@ -183,6 +184,70 @@ async def test_auto_keeps_the_reading_with_more_text():
     """A page whose scripts leave less text than its HTML had keeps what its HTML said."""
     renderer = FakeRenderer(pages={APP: "<html><body><p>Hi.</p></body></html>"})
     assert await extract(make_service(renderer), APP) == "Loading..."
+
+
+async def test_auto_renders_a_page_of_which_little_looks_like_its_content():
+    """Its HTML has text enough, but in cards and menus, which stays if rendering gives less."""
+    html = LISTING.replace("</body>", "<script>start()</script></body>")
+    page = Page(url=APP, html=html, content_type="text/html")
+    written = f"<html><body><article><p>{APP_TEXT} {APP_TEXT}</p></article></body></html>"
+    for shown, expected in ((written, APP_TEXT), ("<p>Hi.</p>", "Island ferry")):
+        renderer = FakeRenderer(pages={APP: shown})
+        svc = make_service(renderer)
+        doc = await read_page(svc, page, UNRESTRICTED, "auto", fmt="text", advanced=False)
+        assert renderer.calls == [APP]
+        assert expected in doc.content
+
+
+CARDS_MENU = "".join(
+    f"<a href='/{i}'><h3>Topic {i}</h3><p>All there is to know about it.</p></a>" for i in range(20)
+)
+CARDS_APP = "<html><body><div class='topics'>{}</div><div id='app'>{}</div>{}</body></html>"
+
+
+@pytest.mark.parametrize("advanced", [False, True])
+async def test_auto_returns_the_article_scripts_write_not_the_cards_above_it(advanced):
+    """The cards are text enough for a page, and there may be more of them than of the article."""
+    shell = CARDS_APP.format(CARDS_MENU, "Loading", "<script>start()</script>")
+    article = "<article><h1>News</h1><p>" + "The council said yes to the bridge. " * 20
+    for shown in (
+        CARDS_APP.format(CARDS_MENU, f"{article}</p></article>", ""),
+        f"<html><body>{article}</p></article></body></html>",
+    ):
+        renderer = FakeRenderer(pages={APP: shown})
+        page = Page(url=APP, html=shell, content_type="text/html")
+        svc = make_service(renderer)
+        doc = await read_page(svc, page, UNRESTRICTED, "auto", fmt="text", advanced=advanced)
+        assert renderer.calls == [APP]
+        assert "said yes to the bridge" in doc.content
+
+
+async def test_auto_keeps_a_listing_that_scripts_replace_with_a_notice():
+    notice = "We use cookies to measure how this site is used, and you can agree to them here. " * 4
+    html = LISTING.replace("</body>", "<script>start()</script></body>")
+    renderer = FakeRenderer(pages={APP: f"<html><body><p>{notice}</p></body></html>"})
+    page = Page(url=APP, html=html, content_type="text/html")
+    doc = await read_page(
+        make_service(renderer), page, UNRESTRICTED, "auto", fmt="text", advanced=False
+    )
+    assert renderer.calls == [APP]
+    assert "Island ferry" in doc.content
+
+
+@pytest.mark.parametrize(("main", "content", "rendered"), [(533, 307, True), (533, 600, False)])
+async def test_auto_goes_by_the_text_returned_as_well(monkeypatch, main, content, rendered):
+    """The strict reading can find more than the one that is returned."""
+
+    def strict_or_not(html, favor_precision=False, **options):
+        return "x" * (main if favor_precision else content)
+
+    monkeypatch.setattr("siftdog.extract.trafilatura.extract", strict_or_not)
+    renderer = FakeRenderer()
+    html = "<html><body><p>Hi.</p><script>start()</script></body></html>"
+    page = Page(url=APP, html=html, content_type="text/html")
+    svc = make_service(renderer)
+    await read_page(svc, page, UNRESTRICTED, "auto", fmt="text", advanced=False)
+    assert bool(renderer.calls) is rendered
 
 
 async def test_crawl_renders_pages_and_follows_the_links_their_scripts_wrote():

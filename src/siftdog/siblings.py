@@ -15,7 +15,9 @@ GROUP = 1_000
 
 # Their children can't be put in a <div>, or aren't on the page.
 _LEFT = frozenset(
-    "head table thead tbody tfoot tr colgroup ul ol dl menu select datalist svg math pre".split()
+    "head table thead tbody tfoot tr colgroup ul ol dl menu select datalist svg math pre"
+    # Or it would break their sentence in two.
+    " p h1 h2 h3 h4 h5 h6 a b strong em i u span code small".split()
 )
 
 

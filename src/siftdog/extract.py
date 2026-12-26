@@ -6,6 +6,7 @@ import re
 import warnings
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from itertools import islice
 from urllib.parse import urldefrag, urljoin, urlsplit
 
 import lxml.etree
@@ -23,10 +24,12 @@ from .leaks import redact
 from .sanitize import (
     Report,
     count_suspicious,
+    keep_swallowed,
     parse_html,
     strip_hidden_html,
     strip_invisible,
     withhold_commands,
+    without_elements,
 )
 from .siblings import group_siblings
 
@@ -42,6 +45,31 @@ MAX_LINKS = 10_000
 MAX_LINK = 8_000  # characters; browsers and servers rarely take more
 # Of one kind's, together: a long <base> is repeated in every relative link of a small page.
 MAX_LINK_TEXT = 1_000_000
+
+# When trafilatura finds fewer characters than this, and a smaller share of the page's text, it has
+# missed the page, as it does with one made of cards. The page's text is returned instead, if it has
+# at least MIN_PAGE_TEXT characters: less may be all that a page shows until it has loaded.
+FEW = 1_000
+SMALL_SHARE = 0.2
+MIN_PAGE_TEXT = 250
+# Elements that don't start a line of their own.
+_INLINE = frozenset(
+    "a abbr b bdi bdo big cite code data dfn em font i ins kbd label mark q s samp small span"
+    " strong sub sup time tt u var wbr".split()
+)
+
+_SPACES = re.compile(r"\s+")
+MAX_CODE_BLOCKS = 200  # of a page, whose lines are looked for in its text
+_MARKUP = re.compile(r"[*_`~\[\]<]")  # what trafilatura puts a backslash before in Markdown
+# In <pre>, spaces and line starts count: these stand in for them while lines are put together.
+_KEPT = str.maketrans({" ": "\ue000", "\t": "\ue001", "\n": "\n\ue002"})
+_PUT_BACK = str.maketrans({"\ue000": " ", "\ue001": "\t", "\ue002": ""})
+# An id or class of all reader comments together: "comments", "comment-list", "postComments". Not of
+# one ("comment", "comment-body"): on an issue or in a forum, that's also the text people came for.
+_COMMENTS = re.compile(
+    r"(?i:(?:^|[\s_-])(?:comments|comment[_-]?(?:list|section|area|thread)|disqus_thread|dsq)"
+    r"(?![a-z]))|[a-z]Comments(?![a-z])"
+)
 
 # Blank lines a file starts with; not the first line's indent, which means something in YAML.
 _BLANK_START = re.compile(r"\A(?:[ \t]*+\r?\n)+")
@@ -59,6 +87,9 @@ class Document:
     # The passages closest to a search's query, and how close, when asked for (see extractor.py).
     passages: list[str] = field(default_factory=list)
     relevance: float = 0.0
+    # With `gauge`: how many characters look like the page's main content on a strict reading, which
+    # menus and cards don't. `content` can be much longer.
+    main_text: int = 0
 
     def note_sanitized(self) -> None:
         """Put what sanitizing found in the audit record (`extract` does, unless told not to)."""
@@ -74,18 +105,20 @@ def extract(
     sanitize: bool = True,
     withhold: bool = False,
     note: bool = True,
+    gauge: bool = False,
 ) -> Document:
     """Extract a page. With `sanitize` (SANITIZE_CONTENT), hidden elements and invisible
     characters are removed first; see sanitize.py. With `withhold` too (WITHHOLD_COMMANDS),
     passages that command an AI agent are replaced by a note, but not in JSON and YAML, which
     programs read. With `note`, what that found goes in the
     audit record now; without, it waits in `Document.sanitized`, for a caller that may read the
-    page twice (from its HTML, then rendered) to note only the reading it returns."""
+    page twice (from its HTML, then rendered) to note only the reading it returns. With `gauge`,
+    `Document.main_text` tells it which of the two found the page's main content."""
     report = Report()
     html = page.html
     if sanitize and not is_plain(page.content_type):
         html, report.hidden_elements = strip_hidden_html(html)
-    doc = _extract(page, html, fmt=fmt, advanced=advanced)
+    doc = _extract(page, html, fmt=fmt, advanced=advanced, sanitize=sanitize, gauge=gauge)
     if sanitize:
         doc.content, n_content = strip_invisible(doc.content)
         doc.title, n_title = strip_invisible(doc.title)
@@ -121,23 +154,37 @@ def _for_programs(page: Page) -> bool:
     return True
 
 
-def _extract(page: Page, html: str, *, fmt: str, advanced: bool) -> Document:
+def _extract(
+    page: Page, html: str, *, fmt: str, advanced: bool, sanitize: bool, gauge: bool
+) -> Document:
     if is_plain(page.content_type):
         return Document(url=page.url, title="", content=_BLANK_START.sub("", html).rstrip())
     html = group_siblings(html)
 
     url = redact(page.url)  # trafilatura logs it when a page has no content
+    shown = without_elements(html, unshown=sanitize, menus=not advanced)
     content = trafilatura.extract(
-        html,
+        shown,
         url=url,
         output_format="markdown" if fmt == "markdown" else "txt",
         include_tables=True,
         include_links=False,
         include_comments=False,
-        # Advanced depth trades precision for recall: keeps more borderline blocks.
+        # Advanced depth keeps more borderline blocks, and menus. Basic depth doesn't use
+        # favor_precision: that turns off trafilatura's second look at a page of which it found
+        # only a little, and lists, profiles and landing pages came back as one paragraph.
         favor_recall=advanced,
-        favor_precision=not advanced,
     )
+    content = (content or "").strip()
+    main_text = len(content)
+    if gauge:
+        main_text = len(trafilatura.extract(shown, url=url, favor_precision=True) or "")
+    if len(content) < FEW:
+        text = _page_text(shown)
+        if len(text) >= MIN_PAGE_TEXT and len(content) < SMALL_SHARE * len(text):
+            content = text
+    content = _with_code_lines(content, shown, fence=fmt == "markdown")
+    main_text = min(main_text, len(content))  # the two readings differ: it can find more
     # extensive=False: take dates only from structured markup (meta tags, JSON-LD, <time>, the
     # URL). Extensive search guesses from free text and footers, which on reference pages
     # yields confident nonsense (docs.python.org's 3.14 notes came back as 2010-03-14).
@@ -150,11 +197,87 @@ def _extract(page: Page, html: str, *, fmt: str, advanced: bool) -> Document:
     return Document(
         url=page.url,
         title=(meta.title or "") if meta else _title(html),
-        content=(content or "").strip(),
+        content=content,
         published_date=(meta.date if meta else None),
         images=images,
         links=links,
+        main_text=main_text,
     )
+
+
+def _page_text(html: str) -> str:
+    """All text of a page but its header, menus, footer and reader comments: a line for each block
+    and each table row, and code as it is written."""
+    try:
+        tree = parse_html(html)
+    except (ValueError, lxml.etree.ParserError):
+        return ""
+    keep_swallowed(tree)
+    for el in tree.xpath("//header[not(ancestor::article or ancestor::main)]"):
+        el.tag = "footer"
+    lxml.etree.strip_elements(
+        tree, "head", "nav", "footer", "script", "style", lxml.etree.Comment, with_tail=False
+    )
+    for el in tree.xpath("//*[@id or @class][not(self::html or self::body)]"):
+        if _COMMENTS.search(f"{el.get('id', '')} {el.get('class', '')}") and (
+            el.find(".//h1") is None and el.find(".//main") is None
+        ):
+            el.tag = "siftdog-comments"
+    lxml.etree.strip_elements(tree, "siftdog-comments", with_tail=False)
+    for row in list(tree.iter("tr")):
+        _join_cells(row)
+    parts, in_pre = [], 0
+    for event, el in lxml.etree.iterwalk(tree, events=("start", "end")):
+        in_pre += (el.tag == "pre") * (1 if event == "start" else -1)
+        text = (el.text if event == "start" else el.tail) or ""
+        parts.append("" if el.tag in _INLINE else "\n")
+        parts.append(text.translate(_KEPT) if in_pre else _SPACES.sub(" ", text))
+    lines = (" ".join(line.split()) for line in "".join(parts).splitlines())
+    return "\n".join(line.translate(_PUT_BACK).rstrip() for line in lines if line).strip("\n")
+
+
+def _with_code_lines(content: str, html: str, *, fence: bool) -> str:
+    """The content with the lines of code put back where trafilatura made one line of them, as it
+    does in its last look at a page with little text."""
+    if "<pre" not in html:
+        return content
+    try:
+        tree = parse_html(html)
+    except (ValueError, lxml.etree.ParserError):
+        return content
+    for pre in islice(tree.iter("pre"), MAX_CODE_BLOCKS):
+        code = pre.text_content().strip("\r\n").rstrip()
+        flat = " ".join(code.split())
+        if "\n" not in code or len(flat) < 10:
+            continue
+        for line in (flat, _MARKUP.sub(r"\\\g<0>", flat)):
+            if line in content:
+                content = content.replace(line, f"```\n{code}\n```" if fence else code, 1)
+                break
+    return content
+
+
+def _join_cells(row: lxml.etree._Element) -> None:
+    """Make a table row one line of text, unless its cells hold more than a paragraph each: then
+    the table is there for the page's layout."""
+    cells = [cell for cell in row if cell.tag in ("td", "th")]
+    if len(cells) < 2:
+        return
+    for cell in cells:
+        blocks = (el for el in cell.iterdescendants() if el.tag not in _INLINE and el.tag != "br")
+        if next(blocks, None) is not None and next(blocks, None) is not None:
+            return
+    texts = []
+    for cell in cells:
+        for el in cell.iterdescendants():
+            if el.tag not in _INLINE:
+                el.text, el.tail = f" {el.text or ''}", f" {el.tail or ''}"
+        texts.append(" ".join("".join(cell.itertext()).split()))
+    while texts and not texts[-1]:  # a spreadsheet's rows end in empty cells
+        texts.pop()
+    for child in list(row):
+        row.remove(child)
+    row.text = f"| {' | '.join(texts)} |" if texts else ""
 
 
 def _title(html: str) -> str:

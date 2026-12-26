@@ -89,10 +89,11 @@ class Extracts(Protocol):
         agent: str = "",
         ranking: Ranking | None = None,
         patience: Patience | None = None,
+        gauge: bool = False,
     ) -> Document:
         """The page's text; raises ExtractError. What sanitizing found is in the Document, and
         not yet in the audit record. With `ranking`, its best passages are there too. `patience`
-        is the request's, the same for all its pages."""
+        is the request's, the same for all its pages. `gauge` is for extract()."""
 
 
 def _read(page: Page, ranking: Ranking | None, **options: Any) -> Document:
@@ -118,6 +119,7 @@ class InThread:
         agent: str = "",
         ranking: Ranking | None = None,
         patience: Patience | None = None,
+        gauge: bool = False,
     ) -> Document:
         return await asyncio.to_thread(
             _read,
@@ -127,6 +129,7 @@ class InThread:
             advanced=advanced,
             sanitize=sanitize,
             withhold=withhold,
+            gauge=gauge,
         )
 
 
@@ -301,6 +304,7 @@ class Extractor:
         agent: str = "",
         ranking: Ranking | None = None,
         patience: Patience | None = None,
+        gauge: bool = False,
     ) -> Document:
         job = {
             "url": page.url,
@@ -310,6 +314,7 @@ class Extractor:
             "advanced": advanced,
             "sanitize": sanitize,
             "withhold": withhold,
+            "gauge": gauge,
             "ranking": asdict(ranking) if ranking else None,
         }
         share = self._shares.get(agent)
@@ -433,7 +438,8 @@ def main() -> None:
         failed = None
         try:
             page = Page(url=job["url"], html=job["html"], content_type=job["content_type"])
-            options = {name: job[name] for name in ("fmt", "advanced", "sanitize", "withhold")}
+            names = ("fmt", "advanced", "sanitize", "withhold", "gauge")
+            options = {name: job[name] for name in names}
             ranking = Ranking(**job["ranking"]) if job["ranking"] else None
             answer = {"document": asdict(_read(page, ranking, **options)), "memory": _memory()}
         except MemoryError:

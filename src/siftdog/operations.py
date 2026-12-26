@@ -35,7 +35,7 @@ from .models import (
 )
 from .policy import UNRESTRICTED, Policy, host_of, request_domains
 from .providers import ProviderError
-from .render import RenderError, RenderShare, can_render, needs_rendering
+from .render import AUTO_BELOW, RenderError, RenderShare, can_render, needs_rendering
 from .search import SearchService
 
 log = logging.getLogger(__name__)
@@ -113,6 +113,12 @@ def admit_rendering(service: SearchService, policy: Policy, render_js: RenderJs)
         raise OperationError(403, f"key '{policy.name}' is not allowed to render pages (render_js)")
 
 
+def _found(doc: Document) -> tuple[int, int]:
+    """How good a reading of a page is, to compare two: by its main content, then by all its text.
+    Little of the first counts as none, or a cookie notice or an error could replace a listing."""
+    return (doc.main_text if doc.main_text >= AUTO_BELOW else 0, len(doc.content))
+
+
 async def read_page(
     service: SearchService,
     page: Page,
@@ -125,12 +131,16 @@ async def read_page(
     patience: Patience | None = None,
 ) -> Document:
     """The page's text, read from its HTML, or from the browser (see render.py) when render_js
-    is true, or "auto" and the HTML gave little text and the page has scripts. Rendered, the
-    page keeps whichever reading has more text ("auto"; true keeps the rendered one if it has
-    any). A page the browser can't render keeps its HTML's text; plain text and XML aren't
+    is true, or "auto" and little of the HTML looks like the page's main content (menus and cards
+    don't) and the page has scripts. Rendered, the page keeps whichever reading has more of its
+    main content, or more text if neither has much of it ("auto"; true keeps the rendered one if
+    it has any). A page the browser can't render keeps its HTML's text; plain text and XML aren't
     rendered. `share` is the request's part of the browser's time, and `patience` how many more
     slow pages it may have: the same for all its pages. Raises ExtractError for a page whose HTML
     can't be read (in time)."""
+
+    renderer = service.renderer if policy.allow_rendering else None
+    gauge = renderer is not None and render_js == "auto" and needs_rendering(page, "")
 
     def read(p: Page) -> Awaitable[Document]:
         return service.extractor.extract(
@@ -141,6 +151,7 @@ async def read_page(
             withhold=service.fetcher.withhold,
             agent=policy.name,
             patience=patience,
+            gauge=gauge,
         )
 
     try:
@@ -148,10 +159,8 @@ async def read_page(
     except ExtractError as e:
         note_fetch(page.url, outcome="error", error=str(e))
         raise
-    renderer = service.renderer if policy.allow_rendering else None
     if renderer is not None and (
-        (render_js is True and can_render(page))
-        or (render_js == "auto" and needs_rendering(page, doc.content))
+        (render_js is True and can_render(page)) or (gauge and doc.main_text < AUTO_BELOW)
     ):
         try:
             shown = await renderer.render(page, policy.allows_url, share)
@@ -163,8 +172,8 @@ async def read_page(
         except RenderError as e:  # in the audit record's `rendered` or `fetches` too
             log.info("rendering failed for %s: %s", redact(page.url), redact(str(e)))
         else:
-            keep = len(rendered.content) > len(doc.content)
-            if keep or (render_js is True and rendered.content):
+            keep = _found(rendered) > _found(doc)
+            if rendered.content and (keep or render_js is True):
                 doc = rendered
             else:  # /crawl follows the links it wrote all the same, on a page of little else
                 doc.links = list(dict.fromkeys([*doc.links, *rendered.links]))

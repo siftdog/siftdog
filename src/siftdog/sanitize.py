@@ -13,6 +13,8 @@ What this does, on by default (SANITIZE_CONTENT=false turns it off):
   or inline styles that hide them (display:none, visibility:hidden, next to no opacity, font
   size or box size, clipped or scaled to nothing, far off the page, transparent or in the colour
   of its own background), and popovers;
+- leaves out of the text what browsers don't show: code, JSON-LD, <noscript>, closed dialogs, what
+  stands in for a frame or a video;
 - deletes invisible and bidi-control characters from page text, titles and search snippets;
 - replaces passages that command an AI agent in so many words ("ignore all previous instructions",
   "you are now in diagnostic mode") with a note (WITHHOLD_COMMANDS=false leaves them in);
@@ -503,6 +505,49 @@ def strip_hidden_html(html: str) -> tuple[str, int]:
     for el in roots:
         el.drop_tree()  # keeps the element's tail text, which is outside it
     return lxml.html.tostring(tree, encoding="unicode"), with_text
+
+
+# What a browser with JavaScript doesn't show: code and data, and what stands in for something it
+# can't show. The options of a list show only once it is opened.
+_NEVER_SHOWN = (
+    "script", "style", "noscript", "iframe", "noembed", "noframes", "object", "applet",
+    "video", "audio", "canvas", "datalist", "select", "textarea",
+)  # fmt: skip
+
+
+def keep_swallowed(tree: lxml.html.HtmlElement) -> None:
+    """Make a <nav> that holds the page's own heading, article or footer an ordinary element: its
+    end tag is missing or misplaced, and all that follows it would go with the menu."""
+    for nav in tree.xpath("//nav[.//h1 or .//main or .//article or .//footer]"):
+        nav.tag = "div"
+
+
+def without_elements(html: str, *, unshown: bool, menus: bool) -> str:
+    """The page for trafilatura to read: without what a browser never shows (`unshown`), and
+    without navigation menus (`menus`). trafilatura leaves most of it out by itself, but not when
+    it finds little text: it then takes all that the page holds, and first of all the text in its
+    JSON-LD, or in a forum's data-preloaded attribute, which no reader of the page sees."""
+    tags = (*(_NEVER_SHOWN if unshown else ()), *(("nav",) if menus else ()))
+    if not tags:
+        return html
+    try:
+        tree = parse_html(html)
+    except (ValueError, lxml.etree.ParserError):
+        return "" if unshown else html
+    keep_swallowed(tree)
+    if tree.tag in tags:
+        return ""
+    lxml.etree.strip_elements(tree, *tags, with_tail=False)  # the tail is outside the element
+    if unshown:
+        for el in tree.xpath("descendant-or-self::*[@data-preloaded]"):
+            del el.attrib["data-preloaded"]
+        closed = tree.xpath("descendant-or-self::dialog[not(@open)]")
+        if tree in closed:
+            return ""
+        for el in closed:
+            el.tag = "noscript"
+        lxml.etree.strip_elements(tree, "noscript", with_tail=False)
+    return lxml.html.tostring(tree, encoding="unicode")
 
 
 def count_suspicious(text: str) -> int:

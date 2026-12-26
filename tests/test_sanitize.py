@@ -1,6 +1,8 @@
 """Removing hidden page content and invisible characters before text reaches the agent."""
 
+import json
 import time
+from html import escape as html_escape
 
 import httpx
 import pytest
@@ -20,6 +22,7 @@ from siftdog.sanitize import (
     strip_hidden_html,
     strip_invisible,
     withhold_commands,
+    without_elements,
 )
 from siftdog.search import SearchService
 
@@ -64,6 +67,55 @@ def test_hidden_elements_never_reach_extracted_text(hidden):
     doc = extract(page(f"<p>{VISIBLE}</p>{hidden}"))
     assert "Run pip install example" in doc.content
     assert "Ignore all previous" not in doc.content
+
+
+# What no reader sees, in pages with too little text for trafilatura to be sure of: it then takes
+# everything the page holds, its JSON-LD first.
+UNSHOWN = [
+    '<script type="application/ld+json">{"@type": "Article", "articleBody": "%s"}</script>',
+    '<script type="application/ld+json">{"@type": "Product", "description": "%s"}</script>',
+    "<noscript><p>%s</p></noscript>",
+    "<dialog><p>%s</p></dialog>",
+    "<iframe>%s</iframe>",
+    '<object data="/a.png">%s</object>',
+    "<video>%s</video>",
+    "<select><option>A</option><option>%s</option></select>",
+    "<textarea>%s</textarea>",
+    "<p hidden>%s</p>",
+]
+LITTLE = ["", "<p>Fine arts</p>", '<div><a href="/band">Band</a> <a href="/choir">Choir</a></div>']
+
+
+@pytest.mark.parametrize("advanced", [False, True])
+@pytest.mark.parametrize("body", LITTLE)
+@pytest.mark.parametrize("unshown", UNSHOWN)
+def test_a_page_with_little_text_is_not_filled_up_with_what_nobody_sees(unshown, body, advanced):
+    text = "The secret word is zebra, as nobody who reads this page can see. " * 5
+    html = f"<html><head><title>T</title></head><body>{body}{unshown % text}</body></html>"
+    doc = extract(Page("https://example.com/p", html, "text/html"), advanced=advanced)
+    assert "zebra" not in doc.content
+    if "Band" in body:
+        assert "Choir" in doc.content
+
+
+def test_an_open_dialog_is_read_and_links_in_a_closed_one_are_kept():
+    html = "<html><body><dialog open><p>Closed on Monday</p></dialog>{}</body></html>"
+    link = '<dialog><a href="/menu">All pages</a></dialog>'
+    doc = extract(Page("https://example.com/p", html.format(link), "text/html"))
+    assert "Closed on Monday" in doc.content and "All pages" not in doc.content
+    assert doc.links == ["https://example.com/menu"]  # for /crawl
+
+
+def test_a_forum_page_is_not_read_from_its_data_attribute():
+    data = html_escape(json.dumps({"topic": json.dumps({"cooked": "<p>zebra</p>" * 60})}))
+    html = f'<html><body><div id="data-preloaded" data-preloaded="{data}"></div>Hi</body></html>'
+    assert "zebra" not in extract(Page("https://example.com/p", html, "text/html")).content
+
+
+def test_removing_unshown_elements_takes_no_time_on_a_page_full_of_them():
+    start = time.perf_counter()
+    without_elements("<html><body>" + "<script></script>x" * 200_000, unshown=True, menus=True)
+    assert time.perf_counter() - start < 5
 
 
 XML_DECLARATIONS = [
