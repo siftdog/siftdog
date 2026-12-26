@@ -249,10 +249,10 @@ async def test_a_refused_charset_fails_the_fetch_not_the_request():
 
 async def test_rejects_binary_content():
     def handler(request):
-        return httpx.Response(200, content=b"%PDF", headers={"content-type": "application/pdf"})
+        return httpx.Response(200, content=b"\x89PNG", headers={"content-type": "image/png"})
 
-    with pytest.raises(FetchError, match="content type"):
-        await fetcher(handler).fetch("http://93.184.216.34/doc.pdf")
+    with pytest.raises(FetchError, match="unsupported content type: image/png"):
+        await fetcher(handler).fetch("http://93.184.216.34/chart.png")
 
 
 def compressed(coding: str, data: bytes) -> bytes:
