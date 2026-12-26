@@ -199,6 +199,29 @@ async def test_auto_renders_a_page_of_which_little_looks_like_its_content():
         assert expected in doc.content
 
 
+CARDS_MENU = "".join(
+    f"<a href='/{i}'><h3>Topic {i}</h3><p>All there is to know about it.</p></a>" for i in range(20)
+)
+CARDS_APP = "<html><body><div class='topics'>{}</div><div id='app'>{}</div>{}</body></html>"
+
+
+@pytest.mark.parametrize("advanced", [False, True])
+async def test_auto_returns_the_article_scripts_write_not_the_cards_above_it(advanced):
+    """The cards are text enough for a page, and there may be more of them than of the article."""
+    shell = CARDS_APP.format(CARDS_MENU, "Loading", "<script>start()</script>")
+    article = "<article><h1>News</h1><p>" + "The council said yes to the bridge. " * 20
+    for shown in (
+        CARDS_APP.format(CARDS_MENU, f"{article}</p></article>", ""),
+        f"<html><body>{article}</p></article></body></html>",
+    ):
+        renderer = FakeRenderer(pages={APP: shown})
+        page = Page(url=APP, html=shell, content_type="text/html")
+        svc = make_service(renderer)
+        doc = await read_page(svc, page, UNRESTRICTED, "auto", fmt="text", advanced=advanced)
+        assert renderer.calls == [APP]
+        assert "said yes to the bridge" in doc.content
+
+
 async def test_crawl_renders_pages_and_follows_the_links_their_scripts_wrote():
     renderer = FakeRenderer()
     req = CrawlRequest(url=APP, max_depth=1, allow_external=True)

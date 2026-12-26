@@ -98,3 +98,67 @@ def test_a_menu_without_an_end_tag_doesnt_take_the_page_with_it():
         f"<html><body><nav><a href='/jobs'>Careers</a><h1>Decision</h1><p>{text}</p></body></html>"
     )
     assert text.strip() in read(html=html)
+
+
+SHORT_ARTICLE = (
+    "<article><h1>Bridge</h1><p>" + "The bridge opens on Monday. " * 10 + "</p></article>"
+)
+
+
+@pytest.mark.parametrize(
+    "opening",
+    [
+        '<div id="comments">',
+        '<section class="comments-area">',
+        '<ol class="commentlist">',
+        '<div class="post-comments">',
+        '<div class="postComments">',
+        '<div id="disqus_thread">',
+    ],
+)
+def test_reader_comments_stay_out_of_a_page_read_whole(opening):
+    comments = "".join(
+        f"<div><div>Reader {i}</div><div>I disagree with every word of it.</div></div>"
+        for i in range(60)
+    )
+    end = f"</{opening[1:].split()[0]}>"
+    content = read(html=f"<html><body>{SHORT_ARTICLE}{opening}{comments}{end}</body></html>")
+    assert "opens on Monday" in content and "disagree" not in content
+
+
+def test_words_like_comment_dont_take_the_page_with_them():
+    for name in ("commentary", "comments-open has-sidebar", "commentator-profile"):
+        html = LISTING.replace("<body>", f'<body class="{name}">').replace(
+            '<div class="cards">', '<div class="commentary cards">'
+        )
+        assert "Island ferry" in read(html=html)
+
+
+@pytest.mark.parametrize("cards", [12, 5])  # with 5, trafilatura finds text enough by itself
+def test_code_on_a_page_of_cards_keeps_its_indentation_and_blank_lines(cards):
+    code = "def add_up(a, b):\n    if a:\n\treturn  a\n\n    return b"
+    html = LISTING.replace(CARDS[2][1], f"<pre><code>{code}</code></pre>")
+    for name, text in CARDS[cards:]:
+        html = html.replace(name, "").replace(text, "")
+    content = read(html=html)
+    assert f"\n{code}\n" in content
+
+
+def test_a_table_on_a_page_read_whole_keeps_its_rows():
+    table = """<table><thead><tr><th>Hall</th><th>Seats</th></tr></thead>
+        <tbody><tr><td><p>North <b>wing</b></p></td><td>12<br>and 3</td><td></td></tr>
+        </tbody></table>"""
+    content = read(html=LISTING.replace(CARDS[2][1], table))
+    assert "| Hall | Seats |\n| North wing | 12 and 3 |\n" in content
+
+
+def test_a_table_used_for_layout_is_read_block_by_block():
+    cell = "<td><div>First block</div><div>Second block</div></td>"
+    content = read(html=LISTING.replace(CARDS[2][1], f"<table><tr>{cell}{cell}</tr></table>"))
+    assert "First block\nSecond block\n" in content
+
+
+def test_a_post_marked_up_as_a_comment_stays():
+    """As on an issue tracker, where the first comment is what the page is about."""
+    html = LISTING.replace('<div class="card">', '<div class="js-comment comment-body">')
+    assert "Island ferry" in read(html=html)
