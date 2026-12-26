@@ -105,6 +105,7 @@ def test_a_signature_is_for_one_host_and_one_minute():
         ("http://example.com:443/", "example.com:443"),
         ("https://[2001:DB8::1]:8443/", "[2001:db8::1]:8443"),
         ("https://user:secret@example.com/", "example.com"),
+        ("https://bücher.example/x", "xn--bcher-kva.example"),
     ],
 )
 def test_the_host_is_signed_as_the_site_sees_it(url, host):
@@ -208,3 +209,8 @@ def test_settings_that_cannot_sign_stop_the_server(tmp_path):
     other = write_key(tmp_path, ec.generate_private_key(ec.SECP256R1()))
     with pytest.raises(BotAuthError, match="not an Ed25519 key"):
         load_signer(other, AGENT)
+
+
+def test_an_agent_address_that_is_not_ascii_is_refused():
+    with pytest.raises(BotAuthError, match="ASCII"):
+        Signer(Ed25519PrivateKey.generate(), "https://bücher.example")

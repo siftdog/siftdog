@@ -27,6 +27,8 @@ MAX_PAGES = 2000
 TINY = 1.0  # points
 WHITE = 0.99
 _SHOWS = (b"Tj", b"TJ", b"'", b'"')
+# Colour spaces whose numbers aren't amounts of light (see `_inks`).
+_INK_SPACES = ("/Separation", "/DeviceN", "/Indexed", "/Pattern", "/Lab", "/DeviceCMYK")
 
 # pypdf warns about each oddity of a file, in words taken from the file.
 logging.getLogger("pypdf").setLevel(logging.ERROR)
@@ -74,11 +76,27 @@ def _title(reader: PdfReader) -> str:
 def _page_text(page: Any, shown_only: bool) -> tuple[str, int]:
     if not shown_only:
         return _tidy(page.extract_text()), 0
-    watch = _Shown()
+    watch = _Shown(_inks(page))
     text = _tidy(page.extract_text(visitor_operand_before=watch))
     if watch.hidden and not text:  # a scan's text layer
         return _tidy(page.extract_text()), 0
     return text, watch.hidden
+
+
+def _inks(page: Any) -> frozenset[str]:
+    """The names of a page's colour spaces in which a high number isn't a light colour: 1 is all
+    of a spot colour's ink (a printer's black, often), and a place in a list of colours."""
+    names = set()
+    try:
+        spaces = page["/Resources"].get_object().get("/ColorSpace")
+        for name, space in (spaces.get_object() if spaces is not None else {}).items():
+            space = space.get_object()
+            kind = space[0] if isinstance(space, list) and space else space
+            if str(kind) in _INK_SPACES:
+                names.add(str(name))
+    except (PyPdfError, KeyError, ValueError, TypeError, IndexError, AttributeError):
+        pass
+    return frozenset(names)
 
 
 def _tidy(text: str) -> str:
@@ -90,9 +108,10 @@ class _Shown:
     """Called by pypdf before each operator of a page: follows how text is being drawn, and
     empties what is drawn unseen before pypdf reads it."""
 
-    def __init__(self) -> None:
+    def __init__(self, inks: frozenset[str] = frozenset()) -> None:
         self.hidden = 0
-        self._state = {"mode": 0, "white": False, "size": 12.0}
+        self._inks = inks  # see `_inks`
+        self._state = {"mode": 0, "white": False, "size": 12.0, "inks": False}
         self._saved: list[dict[str, Any]] = []
 
     def __call__(self, operator: bytes, operands: list[Any], cm: Any, tm: Any) -> None:
@@ -107,10 +126,16 @@ class _Shown:
                 state["mode"] = int(operands[0])
             elif operator == b"Tf":
                 state["size"] = abs(float(operands[1]))
+            elif operator == b"cs":
+                name = str(operands[0])
+                state["inks"] = name in self._inks or name in _INK_SPACES
             elif operator in (b"g", b"rg", b"sc", b"scn"):
+                if operator in (b"g", b"rg"):  # they choose grey, or red, green and blue
+                    state["inks"] = False
                 numbers = [float(n) for n in operands if isinstance(n, int | float)]
                 # One number is a grey and three are red, green and blue; four are inks.
-                state["white"] = len(numbers) in (1, 3) and min(numbers) >= WHITE
+                light = len(numbers) in (1, 3) and min(numbers) >= WHITE
+                state["white"] = light and not state["inks"]
             elif operator == b"k":
                 state["white"] = max(float(n) for n in operands[:4]) <= 1 - WHITE
             elif operator in _SHOWS and operands and self._unseen(cm, tm):

@@ -320,6 +320,8 @@ def create_app(
         if signer is None:
             raise HTTPException(404, detail={"error": "not found"})
         host = request.headers.get("host", "")
+        if not host.isascii():  # no host name is, as it is sent
+            raise HTTPException(400, detail={"error": "invalid Host header"})
         return Response(signer.directory(), headers=signer.directory_headers(host))
 
     @app.post("/search", response_model=SearchResponse, response_model_exclude_none=False)

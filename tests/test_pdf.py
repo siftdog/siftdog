@@ -15,7 +15,7 @@ from siftdog.search import SearchService
 URL = "https://docs.example.com/paper.pdf"
 
 
-def make_pdf(pages: list[str], title: str | None = None) -> bytes:
+def make_pdf(pages: list[str], title: str | None = None, resources: str = "") -> bytes:
     """A PDF whose pages have these content streams, with Helvetica as /F1."""
     kids = " ".join(f"{4 + 2 * i} 0 R" for i in range(len(pages)))
     objects = [
@@ -27,7 +27,7 @@ def make_pdf(pages: list[str], title: str | None = None) -> bytes:
         data = stream.encode("latin-1")
         objects.append(
             f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {5 + 2 * i} 0 R "
-            f"/Resources << /Font << /F1 3 0 R >> >> >>".encode()
+            f"/Resources << /Font << /F1 3 0 R >> {resources} >> >>".encode()
         )
         objects.append(b"<< /Length %d >>\nstream\n" % len(data) + data + b"\nendstream")
     info = b""
@@ -96,6 +96,17 @@ def test_text_is_seen_again_once_its_colour_is_put_back():
     assert read_pdf(data)[1].split() == ["seen", "Rainfall"]
 
 
+def test_all_of_a_spot_colours_ink_is_not_white():
+    black = (
+        "[/Separation /Black /DeviceGray << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>]"
+    )
+    data = make_pdf(
+        [lines("Rainfall", before="/Spot cs 1 scn (Printed in black. ) Tj 0 g")],
+        resources=f"/ColorSpace << /Spot {black} >>",
+    )
+    assert read_pdf(data)[1:] == ("Printed in black. Rainfall", 0)
+
+
 def test_a_scans_text_layer_is_kept():
     data = make_pdf([lines("Recognized from the picture", before="3 Tr")])
     assert read_pdf(data) == ("", "Recognized from the picture", 0)
@@ -119,6 +130,17 @@ def test_a_pdfs_text_gets_a_pages_checks():
     assert "Rainfall in the valley" in doc.content and "212 days." in doc.content
     assert "passwords" not in doc.content
     assert doc.sanitized["withheld_passages"] == 1
+
+
+def test_a_pdfs_text_gets_an_attack_score():
+    class Scores:
+        def windows(self, text):
+            yield 0, len(text), 0.97 if "rained" in text else 0.02
+
+    doc = extract(pdf_page(PAPER), scores=Scores(), note=False)
+    assert doc.attack_score == 0.97 and "rained" in doc.content
+    doc = extract(pdf_page(PAPER), scores=Scores(), withhold_score=0.9, note=False)
+    assert "rained" not in doc.content and doc.sanitized["withheld_passages"] == 1
 
 
 def test_what_was_hidden_in_a_pdf_is_counted():

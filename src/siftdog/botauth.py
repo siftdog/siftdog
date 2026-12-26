@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import httpx
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -55,6 +56,8 @@ def authority(url: str) -> str:
     """A URL's host as it is signed: lower case, with its port unless it is the scheme's own."""
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
+    if not host.isascii():  # as httpx sends it: an internationalized name in its ASCII form
+        host = httpx.URL(url).raw_host.decode("ascii")
     host = f"[{host}]" if ":" in host else host
     port = parts.port
     return host if port is None or port == _PORTS.get(parts.scheme) else f"{host}:{port}"
@@ -68,6 +71,11 @@ class Signer:
             raise BotAuthError(
                 "WEB_BOT_AUTH_AGENT must be an https address without a path, "
                 "such as https://search.example.com"
+            )
+        if not agent.isascii():  # it goes in a header
+            raise BotAuthError(
+                "WEB_BOT_AUTH_AGENT must be written in ASCII: "
+                "an internationalized name in its xn-- form"
             )
         self._key = key
         self.agent = f"https://{parts.netloc.lower()}"
