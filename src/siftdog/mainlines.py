@@ -24,10 +24,10 @@ KEEP_MORE = 0.05  # for advanced depth, and for code, which is rarely clutter
 # A line htmlsift is less sure of stays when the next one does: it can be its title, as on a card.
 KEEP_BEFORE = 0.05
 
-# htmlsift judges each line by itself, so of a list of cards that are all alike it can leave out a
-# few. When at least this share of ALIKE or more lines from the same place in such entries stays,
-# all of them do. Of 545 pages from the web, this changed 47, and the text was as good overall.
-KEEP_ALIKE = 0.7
+# htmlsift judges each line by itself, so of a list of cards that are all alike it can leave out
+# some. When at least this share of ALIKE or more lines from the same place in such entries stays,
+# all of them do. Of 545 pages from the web, this changed 54, and the text was as good overall.
+KEEP_ALIKE = 0.5
 ALIKE = 5
 
 # Larger pages aren't given to htmlsift. The time it takes grows with the square of an element's

@@ -104,9 +104,11 @@ TITLES = [f"Card title number {n}." for n in range(1, 61)]
         "<div class=c><a href=/p><div>{0}</div></a><div>A short text for readers.</div></div>",
         "<div class=c><a href=/p><div>{0}</div></a></div>",
         "<div class=c><h3>{0}</h3><p>A short text about it for readers.</p></div>",
+        "<li class=c><a href=/p><div>{0}</div></a></li>",
+        "<li class=c><a href=/p>{0}</a></li>",
     ],
 )
-@pytest.mark.parametrize("count", [20, 60])
+@pytest.mark.parametrize("count", [8, 20, 60])
 def test_no_card_of_a_list_is_left_out(card, count):
     content = read(cards(TITLES[:count], card))
     assert [title for title in TITLES[:count] if title not in content] == []
@@ -114,10 +116,10 @@ def test_no_card_of_a_list_is_left_out(card, count):
 
 def test_a_list_stays_whole_only_if_most_of_it_stays(scored):
     page = cards(["One", "Two", "Three", "Four", "Five"], "<div class=c><b>{0}</b></div>")
-    scored(0.9, 0.01, 0.9, 0.9, 0.01)  # 3 of 5: under KEEP_ALIKE
-    assert mainlines.main_lines(page, fmt="text", more=False) == "One\nThree\nFour"
-    scored(0.9, 0.9, 0.9, 0.9, 0.01)
-    assert mainlines.main_lines(page, fmt="text", more=False).endswith("Four\nFive")
+    scored(0.9, 0.01, 0.01, 0.9, 0.01)  # 2 of 5: under KEEP_ALIKE
+    assert mainlines.main_lines(page, fmt="text", more=False) == "One\nFour"
+    scored(0.9, 0.01, 0.9, 0.9, 0.01)
+    assert mainlines.main_lines(page, fmt="text", more=False) == "One\nTwo\nThree\nFour\nFive"
 
 
 def test_paragraphs_of_one_text_are_judged_one_by_one(scored):
