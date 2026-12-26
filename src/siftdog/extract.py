@@ -10,6 +10,7 @@ from itertools import islice
 from urllib.parse import urldefrag, urljoin, urlsplit
 
 import lxml.etree
+import lxml.html
 
 with warnings.catch_warnings():
     # trafilatura's downloader looks for SOCKS support, and urllib3 warns at every start that
@@ -18,6 +19,7 @@ with warnings.catch_warnings():
     import trafilatura
     import trafilatura.metadata
 
+from . import mainlines
 from .audit import note_sanitized
 from .fetch import Page, is_data, is_plain
 from .leaks import redact
@@ -52,6 +54,10 @@ MAX_LINK_TEXT = 1_000_000
 FEW = 1_000
 SMALL_SHARE = 0.2
 MIN_PAGE_TEXT = 250
+# When htmlsift finds fewer characters than this, and less than this share of what trafilatura
+# finds, trafilatura's reading is returned.
+LITTLE = 500
+LESS = 0.5
 # Elements that don't start a line of their own.
 _INLINE = frozenset(
     "a abbr b bdi bdo big cite code data dfn em font i ins kbd label mark q s samp small span"
@@ -106,6 +112,7 @@ def extract(
     withhold: bool = False,
     note: bool = True,
     gauge: bool = False,
+    reader: str = "htmlsift",
 ) -> Document:
     """Extract a page. With `sanitize` (SANITIZE_CONTENT), hidden elements and invisible
     characters are removed first; see sanitize.py. With `withhold` too (WITHHOLD_COMMANDS),
@@ -113,12 +120,15 @@ def extract(
     programs read. With `note`, what that found goes in the
     audit record now; without, it waits in `Document.sanitized`, for a caller that may read the
     page twice (from its HTML, then rendered) to note only the reading it returns. With `gauge`,
-    `Document.main_text` tells it which of the two found the page's main content."""
+    `Document.main_text` tells it which of the two found the page's main content. `reader`
+    (PAGE_READER) "trafilatura" leaves htmlsift out."""
     report = Report()
     html = page.html
     if sanitize and not is_plain(page.content_type):
         html, report.hidden_elements = strip_hidden_html(html)
-    doc = _extract(page, html, fmt=fmt, advanced=advanced, sanitize=sanitize, gauge=gauge)
+    doc = _extract(
+        page, html, fmt=fmt, advanced=advanced, sanitize=sanitize, gauge=gauge, reader=reader
+    )
     if sanitize:
         doc.content, n_content = strip_invisible(doc.content)
         doc.title, n_title = strip_invisible(doc.title)
@@ -155,7 +165,7 @@ def _for_programs(page: Page) -> bool:
 
 
 def _extract(
-    page: Page, html: str, *, fmt: str, advanced: bool, sanitize: bool, gauge: bool
+    page: Page, html: str, *, fmt: str, advanced: bool, sanitize: bool, gauge: bool, reader: str
 ) -> Document:
     if is_plain(page.content_type):
         return Document(url=page.url, title="", content=_BLANK_START.sub("", html).rstrip())
@@ -163,28 +173,16 @@ def _extract(
 
     url = redact(page.url)  # trafilatura logs it when a page has no content
     shown = without_elements(html, unshown=sanitize, menus=not advanced)
-    content = trafilatura.extract(
-        shown,
-        url=url,
-        output_format="markdown" if fmt == "markdown" else "txt",
-        include_tables=True,
-        include_links=False,
-        include_comments=False,
-        # Advanced depth keeps more borderline blocks, and menus. Basic depth doesn't use
-        # favor_precision: that turns off trafilatura's second look at a page of which it found
-        # only a little, and lists, profiles and landing pages came back as one paragraph.
-        favor_recall=advanced,
-    )
-    content = (content or "").strip()
+    found = _main_lines(shown, url, fmt=fmt, advanced=advanced) if reader == "htmlsift" else None
+    content = found or ""
+    if len(content) < LITTLE:
+        other = _by_trafilatura(shown, url, fmt=fmt, advanced=advanced)
+        if not content or len(content) < LESS * len(other):
+            content = other
     main_text = len(content)
-    if gauge:
-        main_text = len(trafilatura.extract(shown, url=url, favor_precision=True) or "")
-    if len(content) < FEW:
-        text = _page_text(shown)
-        if len(text) >= MIN_PAGE_TEXT and len(content) < SMALL_SHARE * len(text):
-            content = text
-    content = _with_code_lines(content, shown, fence=fmt == "markdown")
-    main_text = min(main_text, len(content))  # the two readings differ: it can find more
+    if gauge:  # the two readings differ: the strict one can find more
+        strict = trafilatura.extract(shown, url=url, favor_precision=True) or ""
+        main_text = min(main_text, len(strict))
     # extensive=False: take dates only from structured markup (meta tags, JSON-LD, <time>, the
     # URL). Extensive search guesses from free text and footers, which on reference pages
     # yields confident nonsense (docs.python.org's 3.14 notes came back as 2010-03-14).
@@ -205,6 +203,46 @@ def _extract(
     )
 
 
+def _main_lines(html: str, url: str, *, fmt: str, advanced: bool) -> str | None:
+    """htmlsift's reading of a page; None if the page is too large for it, or it fails."""
+    try:
+        tree = parse_html(html)
+    except (ValueError, lxml.etree.ParserError):  # such as a page with nothing on it
+        return None
+    try:
+        if not mainlines.fits(tree):
+            return None
+        # trafilatura leaves these out by itself.
+        if _drop_footers(tree) | _drop_comments(tree):
+            html = lxml.html.tostring(tree, encoding="unicode")
+        return mainlines.main_lines(html, fmt=fmt, more=advanced)
+    except Exception as e:  # any: there is another reader
+        log.warning("htmlsift can't read %s: %s", url, type(e).__name__)
+        return None
+
+
+def _by_trafilatura(shown: str, url: str, *, fmt: str, advanced: bool) -> str:
+    """trafilatura's reading of a page, or all of the page's text if it finds little."""
+    content = trafilatura.extract(
+        shown,
+        url=url,
+        output_format="markdown" if fmt == "markdown" else "txt",
+        include_tables=True,
+        include_links=False,
+        include_comments=False,
+        # Advanced depth keeps more borderline blocks, and menus. Basic depth doesn't use
+        # favor_precision: that turns off trafilatura's second look at a page of which it found
+        # only a little, and lists, profiles and landing pages came back as one paragraph.
+        favor_recall=advanced,
+    )
+    content = (content or "").strip()
+    if len(content) < FEW:
+        text = _page_text(shown)
+        if len(text) >= MIN_PAGE_TEXT and len(content) < SMALL_SHARE * len(text):
+            content = text
+    return _with_code_lines(content, shown, fence=fmt == "markdown")
+
+
 def _page_text(html: str) -> str:
     """All text of a page but its header, menus, footer and reader comments: a line for each block
     and each table row, and code as it is written."""
@@ -218,12 +256,7 @@ def _page_text(html: str) -> str:
     lxml.etree.strip_elements(
         tree, "head", "nav", "footer", "script", "style", lxml.etree.Comment, with_tail=False
     )
-    for el in tree.xpath("//*[@id or @class][not(self::html or self::body)]"):
-        if _COMMENTS.search(f"{el.get('id', '')} {el.get('class', '')}") and (
-            el.find(".//h1") is None and el.find(".//main") is None
-        ):
-            el.tag = "siftdog-comments"
-    lxml.etree.strip_elements(tree, "siftdog-comments", with_tail=False)
+    _drop_comments(tree)
     for row in list(tree.iter("tr")):
         _join_cells(row)
     parts, in_pre = [], 0
@@ -234,6 +267,29 @@ def _page_text(html: str) -> str:
         parts.append(text.translate(_KEPT) if in_pre else _SPACES.sub(" ", text))
     lines = (" ".join(line.split()) for line in "".join(parts).splitlines())
     return "\n".join(line.translate(_PUT_BACK).rstrip() for line in lines if line).strip("\n")
+
+
+def _drop_footers(tree: lxml.html.HtmlElement) -> bool:
+    """Take the footers out of a page; whether there were any. One that holds the page's heading
+    or article is missing its end tag, and stays."""
+    footers = tree.xpath("//footer[not(.//h1 or .//main or .//article)]")
+    for el in footers:
+        el.tag = "siftdog-footer"
+    lxml.etree.strip_elements(tree, "siftdog-footer", with_tail=False)
+    return bool(footers)
+
+
+def _drop_comments(tree: lxml.html.HtmlElement) -> bool:
+    """Take reader comments out of a page; whether there were any."""
+    found = False
+    for el in tree.xpath("//*[@id or @class][not(self::html or self::body)]"):
+        if _COMMENTS.search(f"{el.get('id', '')} {el.get('class', '')}") and (
+            el.find(".//h1") is None and el.find(".//main") is None
+        ):
+            el.tag = "siftdog-comments"
+            found = True
+    lxml.etree.strip_elements(tree, "siftdog-comments", with_tail=False)
+    return found
 
 
 def _with_code_lines(content: str, html: str, *, fence: bool) -> str:

@@ -1,6 +1,6 @@
 """Where pages are read: in processes of their own, which can be stopped.
 
-Turning a page into text runs its author's HTML through lxml, trafilatura and many regular
+Turning a page into text runs its author's HTML through lxml, htmlsift, trafilatura and many regular
 expressions, and some pages take these forever: with trafilatura 2.4, 80 KB of spaces took 35
 seconds, and four times that for each doubling. `re` holds the GIL while it matches, so in a
 thread that froze the whole server, and nothing can stop a thread. So each page is read in a
@@ -32,6 +32,7 @@ from dataclasses import asdict, dataclass
 from typing import IO, Any, Protocol
 from weakref import WeakValueDictionary
 
+from . import mainlines
 from .extract import Document, extract
 from .fetch import FetchError, Page
 from .rank import best_chunks
@@ -41,7 +42,7 @@ log = logging.getLogger(__name__)
 MAX_MEMORY = 2_000_000_000  # bytes of address space one worker may use (Linux)
 RETIRE_AT = 400_000_000  # bytes; Python rarely gives back what a large page took, so start afresh
 MAX_REPLY = 200_000_000  # bytes; the text and links of the largest page are far smaller
-START_TIMEOUT = 60.0  # seconds a worker has to import trafilatura
+START_TIMEOUT = 60.0  # seconds a worker has to import trafilatura and load htmlsift
 # Longest first: each agent gets half of the workers, so one reading hostile pages leaves some.
 WORKERS = max(2, min(4, os.cpu_count() or 2))
 _LENGTH = struct.Struct(">I")
@@ -135,6 +136,8 @@ class InThread:
 
 def _environment() -> dict[str, str]:
     kept = {k: v for k, v in os.environ.items() if k.upper() in _ENVIRONMENT}
+    # For NumPy: a worker reads one page at a time, and more threads would only take memory.
+    kept["OPENBLAS_NUM_THREADS"] = kept["OMP_NUM_THREADS"] = "1"
     # The modules the server found, wherever: a launcher may have added to its path, and a user's
     # own site-packages are found through variables a worker isn't given.
     kept["PYTHONPATH"] = os.pathsep.join(p for p in sys.path if p and os.pathsep not in p)
@@ -169,14 +172,14 @@ def _receive(stream: IO[bytes]) -> dict[str, Any] | None:
 class _Worker:
     """One process, reading one page at a time. Its methods block: call them in a thread."""
 
-    def __init__(self) -> None:
+    def __init__(self, reader: str) -> None:
         self.ready = False
         self.killed = False  # for taking too long, even if its answer made it out first
         self.worn = False  # has taken much memory, which it keeps
         self._errors = _scratch()  # why it didn't start; once it has, it writes nothing there
         self._process = subprocess.Popen(
             # -P: the current directory, which may hold anything, isn't searched for modules.
-            [sys.executable, "-P", "-m", "siftdog.extractor"],
+            [sys.executable, "-P", "-m", "siftdog.extractor", reader],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=self._errors or subprocess.DEVNULL,
@@ -223,6 +226,8 @@ class _Worker:
         started, _ = self._next(START_TIMEOUT)
         if started is None:
             raise ExtractError(CANT_START)
+        if problem := started.get("problem"):
+            log.warning("htmlsift can't be used, so trafilatura reads pages alone: %s", problem)
         self.ready = True
         if self._errors is not None:
             self._errors.close()
@@ -259,8 +264,9 @@ class _Worker:
 class Extractor:
     """Reads pages in up to `workers` processes, started as they're needed and kept."""
 
-    def __init__(self, seconds: float, workers: int = WORKERS):
+    def __init__(self, seconds: float, workers: int = WORKERS, reader: str = "htmlsift"):
         self._seconds = seconds
+        self._reader = reader
         self._share = max(1, workers // 2)
         # Each of its threads waits for one worker.
         self._threads = ThreadPoolExecutor(workers, thread_name_prefix="extract")
@@ -351,7 +357,7 @@ class Extractor:
                 self._all.discard(worker)
                 worker.stop()
             try:
-                worker = _Worker()
+                worker = _Worker(self._reader)
             except (OSError, TypeError, ValueError) as e:  # sys.executable can be None or ""
                 log.error("can't start a page reader with %r: %s", sys.executable, e)
                 raise ExtractError(CANT_START) from None
@@ -428,7 +434,13 @@ def main() -> None:
     answers = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())  # a stray print mustn't break an answer
     _limit_memory()
-    _send(answers, {"ready": True})
+    reader, ready = sys.argv[1], {"ready": True}
+    if reader == "htmlsift":
+        try:
+            mainlines.load()
+        except Exception as e:  # such as a CPU that NumPy doesn't run on
+            reader, ready["problem"] = "trafilatura", f"{type(e).__name__}: {e}"[:500]
+    _send(answers, ready)
     # From here on, libraries would name the pages they read there.
     nowhere = os.open(os.devnull, os.O_WRONLY)
     os.dup2(nowhere, sys.stdout.fileno())
@@ -441,7 +453,10 @@ def main() -> None:
             names = ("fmt", "advanced", "sanitize", "withhold", "gauge")
             options = {name: job[name] for name in names}
             ranking = Ranking(**job["ranking"]) if job["ranking"] else None
-            answer = {"document": asdict(_read(page, ranking, **options)), "memory": _memory()}
+            answer = {
+                "document": asdict(_read(page, ranking, reader=reader, **options)),
+                "memory": _memory(),
+            }
         except MemoryError:
             failed = "the page takes too much memory to read"
         except Exception as e:
