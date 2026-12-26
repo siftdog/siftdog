@@ -23,6 +23,7 @@ import httpx
 import pytest
 from conftest import FakeProvider, mock_transport, records
 from mcp.client import Client
+from test_extract import LISTING
 
 from siftdog import __main__ as cli
 from siftdog import render as render_module
@@ -183,6 +184,19 @@ async def test_auto_keeps_the_reading_with_more_text():
     """A page whose scripts leave less text than its HTML had keeps what its HTML said."""
     renderer = FakeRenderer(pages={APP: "<html><body><p>Hi.</p></body></html>"})
     assert await extract(make_service(renderer), APP) == "Loading..."
+
+
+async def test_auto_renders_a_page_of_which_little_looks_like_its_content():
+    """Its HTML has text enough, but in cards and menus, which stays if rendering gives less."""
+    html = LISTING.replace("</body>", "<script>start()</script></body>")
+    page = Page(url=APP, html=html, content_type="text/html")
+    written = f"<html><body><article><p>{APP_TEXT} {APP_TEXT}</p></article></body></html>"
+    for shown, expected in ((written, APP_TEXT), ("<p>Hi.</p>", "Island ferry")):
+        renderer = FakeRenderer(pages={APP: shown})
+        svc = make_service(renderer)
+        doc = await read_page(svc, page, UNRESTRICTED, "auto", fmt="text", advanced=False)
+        assert renderer.calls == [APP]
+        assert expected in doc.content
 
 
 async def test_crawl_renders_pages_and_follows_the_links_their_scripts_wrote():

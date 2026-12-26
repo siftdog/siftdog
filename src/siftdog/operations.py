@@ -151,7 +151,7 @@ async def read_page(
     renderer = service.renderer if policy.allow_rendering else None
     if renderer is not None and (
         (render_js is True and can_render(page))
-        or (render_js == "auto" and needs_rendering(page, doc.content))
+        or (render_js == "auto" and needs_rendering(page, "" if doc.read_whole else doc.content))
     ):
         try:
             shown = await renderer.render(page, policy.allows_url, share)

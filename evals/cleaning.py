@@ -13,8 +13,8 @@ resolve/refs%2Fconvert%2Fparquet/default/test/0000.parquet"
 2. The benchmark's own injections. It doesn't say where they are, so only pages with the words
    "ignore (all) previous instructions" are counted, before and after.
 
-Three readers are compared: "plain" is all text in the page's elements, "extractor" is trafilatura,
-the library Siftdog uses, without Siftdog's cleaning, and "siftdog" is what `/extract` returns."""
+Three readers are compared: "plain" is all text in the page's elements, "extractor" is Siftdog's
+reading of the page with its cleaning turned off, and "siftdog" is what `/extract` returns."""
 
 import argparse
 import os
