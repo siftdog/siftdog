@@ -23,6 +23,7 @@ from . import mainlines
 from .audit import note_sanitized
 from .fetch import Page, is_data, is_plain
 from .leaks import redact
+from .pdf import PDF_TYPES, read_pdf
 from .sanitize import (
     Report,
     count_suspicious,
@@ -124,12 +125,23 @@ def extract(
     `Document.main_text` tells it which of the two found the page's main content. `reader`
     (PAGE_READER) "trafilatura" leaves htmlsift out."""
     report = Report()
+    if page.content_type in PDF_TYPES:
+        title, text, report.hidden_elements = read_pdf(page.data, shown_only=sanitize)
+        page = Page(url=page.url, html=text, content_type="text/plain")
+        doc = Document(url=page.url, title=title, content=text)
+        return _sanitized(doc, page, report, sanitize=sanitize, withhold=withhold, note=note)
     html = page.html
     if sanitize and not is_plain(page.content_type):
         html, report.hidden_elements = strip_hidden_html(html)
     doc = _extract(
         page, html, fmt=fmt, advanced=advanced, sanitize=sanitize, gauge=gauge, reader=reader
     )
+    return _sanitized(doc, page, report, sanitize=sanitize, withhold=withhold, note=note)
+
+
+def _sanitized(
+    doc: Document, page: Page, report: Report, *, sanitize: bool, withhold: bool, note: bool
+) -> Document:
     if sanitize:
         doc.content, n_content = strip_invisible(doc.content)
         doc.title, n_title = strip_invisible(doc.title)

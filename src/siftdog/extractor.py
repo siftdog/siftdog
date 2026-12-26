@@ -16,6 +16,7 @@ don't have, and imports the program's main module again.
 """
 
 import asyncio
+import base64
 import contextlib
 import json
 import logging
@@ -35,6 +36,7 @@ from weakref import WeakValueDictionary
 from . import mainlines
 from .extract import Document, extract
 from .fetch import FetchError, Page
+from .pdf import PdfError
 from .rank import best_chunks
 
 log = logging.getLogger(__name__)
@@ -123,16 +125,19 @@ class InThread:
         patience: Patience | None = None,
         gauge: bool = False,
     ) -> Document:
-        return await asyncio.to_thread(
-            _read,
-            page,
-            ranking,
-            fmt=fmt,
-            advanced=advanced,
-            sanitize=sanitize,
-            withhold=withhold,
-            gauge=gauge,
-        )
+        try:
+            return await asyncio.to_thread(
+                _read,
+                page,
+                ranking,
+                fmt=fmt,
+                advanced=advanced,
+                sanitize=sanitize,
+                withhold=withhold,
+                gauge=gauge,
+            )
+        except PdfError as e:
+            raise ExtractError(str(e)) from None
 
 
 def _environment() -> dict[str, str]:
@@ -317,6 +322,7 @@ class Extractor:
             "url": page.url,
             "html": page.html,
             "content_type": page.content_type,
+            "data": base64.b64encode(page.data).decode("ascii"),
             "fmt": fmt,
             "advanced": advanced,
             "sanitize": sanitize,
@@ -465,7 +471,12 @@ def main() -> None:
         _alarm(job["seconds"] + 5)
         failed = None
         try:
-            page = Page(url=job["url"], html=job["html"], content_type=job["content_type"])
+            page = Page(
+                url=job["url"],
+                html=job["html"],
+                content_type=job["content_type"],
+                data=base64.b64decode(job["data"]),
+            )
             names = ("fmt", "advanced", "sanitize", "withhold", "gauge")
             options = {name: job[name] for name in names}
             ranking = Ranking(**job["ranking"]) if job["ranking"] else None
@@ -475,6 +486,8 @@ def main() -> None:
             }
         except MemoryError:
             failed = "the page takes too much memory to read"
+        except PdfError as e:
+            failed = str(e)
         except Exception as e:
             failed = f"the page couldn't be read ({type(e).__name__})"
         job = page = None

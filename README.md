@@ -498,8 +498,12 @@ profiles and landing pages, that is all of its text but the header, menus, foote
 extraction depth keeps more of what surrounds the main content, menus included.
 
 Besides web pages, Siftdog reads plain text, XML, JSON, Markdown and YAML files. Plain text, JSON,
-Markdown and YAML come back as they are written, without a title or links. Other types, such as PDFs
-and images, are refused.
+Markdown and YAML come back as they are written, without a title or links. PDFs come back as
+their text, page after page, up to `FETCH_MAX_BYTES` (5 MB) a file: text drawn where a reader
+can't see it (in white, under a point high, or with nothing) is left out with `SANITIZE_CONTENT`,
+and the text gets the same checks a page's does. A PDF of scanned pages has text only if the
+scanner put it there; Siftdog doesn't read text out of pictures. Other types, such as images, are
+refused.
 
 When some of SearXNG's engines fail and others answer, `/search` returns what was found, and
 `failed_engines`, an extra field, lists the ones that failed, with the reason: the results may be
