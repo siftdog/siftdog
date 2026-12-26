@@ -50,6 +50,7 @@ def test_children_are_grouped_with_the_text_between_them():
         f"<html><body>{'<p>x</p>' * MOST}</body></html>",  # not more than MOST
         f"<html><body><table>{'<tr><td>x</td></tr>' * (MOST + 1)}</table></body></html>",
         f"<html><body><ul>{'<li>x</li>' * (MOST + 1)}</ul></body></html>",
+        f"<html><body><p>{'<b>x</b> y ' * (MOST + 1)}</p></body></html>",
     ],
 )
 def test_other_pages_are_left_as_they_are(html):
