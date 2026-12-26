@@ -94,10 +94,14 @@ class ExtractResult(BaseModel):
     archived_at: str | None = None
     archived_from: str | None = None
 
+    # Only with ATTACK_DETECTOR: how much the text reads like an attack on an AI agent, 0 to 1
+    # (see detector.py). Siftdog's own field, in the REST answer only when there is a score.
+    attack_score: float | None = None
+
     @model_serializer(mode="wrap")
-    def _archive_fields_when_set(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+    def _optional_fields_when_set(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data = handler(self)
-        for name in ("archived_at", "archived_from"):
+        for name in ("archived_at", "archived_from", "attack_score"):
             if data.get(name) is None:
                 data.pop(name, None)
         return data

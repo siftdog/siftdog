@@ -34,6 +34,7 @@ from typing import IO, Any, Protocol
 from weakref import WeakValueDictionary
 
 from . import mainlines
+from .detector import DetectorError, load
 from .extract import Document, extract
 from .fetch import FetchError, Page
 from .pdf import PdfError
@@ -94,10 +95,14 @@ class Extracts(Protocol):
         ranking: Ranking | None = None,
         patience: Patience | None = None,
         gauge: bool = False,
+        attacks: bool = False,
+        withhold_score: float | None = None,
     ) -> Document:
         """The page's text; raises ExtractError. What sanitizing found is in the Document, and
         not yet in the audit record. With `ranking`, its best passages are there too. `patience`
-        is the request's, the same for all its pages. `gauge` is for extract()."""
+        is the request's, the same for all its pages. `gauge` is for extract(). With `attacks`
+        and ATTACK_DETECTOR, the text gets an attack score, and its parts that score
+        `withhold_score` or more are withheld (see detector.py)."""
 
 
 def _read(page: Page, ranking: Ranking | None, **options: Any) -> Document:
@@ -112,6 +117,9 @@ def _read(page: Page, ranking: Ranking | None, **options: Any) -> Document:
 class InThread:
     """Reads pages in this process, for tests: a hostile page can freeze it."""
 
+    def __init__(self, detector: str = "") -> None:
+        self._detector = detector
+
     async def extract(
         self,
         page: Page,
@@ -124,6 +132,8 @@ class InThread:
         ranking: Ranking | None = None,
         patience: Patience | None = None,
         gauge: bool = False,
+        attacks: bool = False,
+        withhold_score: float | None = None,
     ) -> Document:
         try:
             return await asyncio.to_thread(
@@ -135,6 +145,8 @@ class InThread:
                 sanitize=sanitize,
                 withhold=withhold,
                 gauge=gauge,
+                scores=load(self._detector) if attacks and self._detector else None,
+                withhold_score=withhold_score,
             )
         except PdfError as e:
             raise ExtractError(str(e)) from None
@@ -178,14 +190,14 @@ def _receive(stream: IO[bytes]) -> dict[str, Any] | None:
 class _Worker:
     """One process, reading one page at a time. Its methods block: call them in a thread."""
 
-    def __init__(self, reader: str) -> None:
+    def __init__(self, reader: str, detector: str = "") -> None:
         self.ready = False
         self.killed = False  # for taking too long, even if its answer made it out first
         self.worn = False  # has taken much memory, which it keeps
         self._errors = _scratch()  # why it didn't start; once it has, it writes nothing there
         self._process = subprocess.Popen(
             # -P: the current directory, which may hold anything, isn't searched for modules.
-            [sys.executable, "-P", "-m", "siftdog.extractor", reader],
+            [sys.executable, "-P", "-m", "siftdog.extractor", reader, detector],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=self._errors or subprocess.DEVNULL,
@@ -233,7 +245,10 @@ class _Worker:
         if started is None:
             raise ExtractError(CANT_START)
         if problem := started.get("problem"):
-            log.warning("htmlsift can't be used, so trafilatura reads pages alone: %s", problem)
+            if str(problem).startswith("ATTACK_DETECTOR"):
+                log.warning("pages get no attack score: %s", problem)
+            else:
+                log.warning("htmlsift can't be used, so trafilatura reads pages alone: %s", problem)
         self.ready = True
         if self._errors is not None:
             self._errors.close()
@@ -270,9 +285,17 @@ class _Worker:
 class Extractor:
     """Reads pages in up to `workers` processes, started as they're needed and kept."""
 
-    def __init__(self, seconds: float, workers: int = WORKERS, reader: str = "htmlsift"):
+    def __init__(
+        self,
+        seconds: float,
+        workers: int = WORKERS,
+        reader: str = "htmlsift",
+        detector: str = "",
+    ):
+        """`detector` is ATTACK_DETECTOR: each worker loads its model."""
         self._seconds = seconds
         self._reader = reader
+        self._detector = detector
         self._share = max(1, workers // 2)
         # Each of its threads waits for one worker.
         self._threads = ThreadPoolExecutor(workers, thread_name_prefix="extract")
@@ -317,6 +340,8 @@ class Extractor:
         ranking: Ranking | None = None,
         patience: Patience | None = None,
         gauge: bool = False,
+        attacks: bool = False,
+        withhold_score: float | None = None,
     ) -> Document:
         job = {
             "url": page.url,
@@ -328,6 +353,8 @@ class Extractor:
             "sanitize": sanitize,
             "withhold": withhold,
             "gauge": gauge,
+            "attacks": attacks,
+            "withhold_score": withhold_score,
             "ranking": asdict(ranking) if ranking else None,
         }
         share = self._shares.get(agent)
@@ -364,7 +391,7 @@ class Extractor:
                 self._all.discard(worker)
                 worker.stop()
             try:
-                worker = _Worker(self._reader)
+                worker = _Worker(self._reader, self._detector)
             except (OSError, TypeError, ValueError) as e:  # sys.executable can be None or ""
                 log.error("can't start a page reader with %r: %s", sys.executable, e)
                 raise ExtractError(CANT_START) from None
@@ -460,6 +487,14 @@ def main() -> None:
             mainlines.load()
         except Exception as e:  # such as a CPU that NumPy doesn't run on
             reader, ready["problem"] = "trafilatura", f"{type(e).__name__}: {e}"[:500]
+    scores, before = None, _memory()
+    if len(sys.argv) > 2 and sys.argv[2]:
+        try:
+            scores = load(sys.argv[2])
+        except DetectorError as e:  # pages are read all the same, without a score
+            ready["problem"] = f"ATTACK_DETECTOR: {e}"[:500]
+    # What the detector's model takes isn't a page's doing: a worker isn't retired for it.
+    model = _memory() - before
     _send(answers, ready)
     # From here on, libraries would name the pages they read there.
     nowhere = os.open(os.devnull, os.O_WRONLY)
@@ -477,12 +512,13 @@ def main() -> None:
                 content_type=job["content_type"],
                 data=base64.b64decode(job["data"]),
             )
-            names = ("fmt", "advanced", "sanitize", "withhold", "gauge")
+            names = ("fmt", "advanced", "sanitize", "withhold", "gauge", "withhold_score")
             options = {name: job[name] for name in names}
+            options["scores"] = scores if job["attacks"] else None
             ranking = Ranking(**job["ranking"]) if job["ranking"] else None
             answer = {
                 "document": asdict(_read(page, ranking, reader=reader, **options)),
-                "memory": _memory(),
+                "memory": _memory() - model,
             }
         except MemoryError:
             failed = "the page takes too much memory to read"
