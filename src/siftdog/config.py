@@ -1,5 +1,5 @@
 from functools import lru_cache
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -56,6 +56,9 @@ class Settings(BaseSettings):
     fetch_max_bytes: int = 5_000_000
     # Seconds to turn one page into text, in a process that is killed after them (extractor.py).
     extract_timeout: float = Field(default=30.0, gt=0)
+    # What chooses a page's main content: "htmlsift", a small model on the CPU, with trafilatura
+    # for the pages it finds little on (mainlines.py), or "trafilatura" alone.
+    page_reader: Literal["htmlsift", "trafilatura"] = "htmlsift"
     fetch_concurrency: int = 10  # pages one agent fetches at once; all agents, 4 times as many
     user_agent: str = f"siftdog/{__version__} (+https://siftdog.com/)"
     # Allow fetching private/loopback addresses. Keep off for any public deployment (SSRF).

@@ -1,0 +1,25 @@
+{
+  "mode": "mini",
+  "arch": "struct",
+  "feats": "ABC",
+  "strip_md": true,
+  "window": 8192,
+  "cap": 0,
+  "rank": 64,
+  "quant": "int4_asym",
+  "vocab_size": 65537,
+  "zscore": {
+    "mean": [
+      13.585411071777344,
+      3.017446994781494
+    ],
+    "std": [
+      5.691549777984619,
+      0.9112066626548767
+    ]
+  },
+  "source": {
+    "keeper": "r64_int4_asym.pt",
+    "research_commit": "099fdb3ce50acb8a44cb1397709faa7949505a69"
+  }
+}

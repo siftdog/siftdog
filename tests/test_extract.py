@@ -1,4 +1,7 @@
-"""Pages that aren't articles: lists, profiles and landing pages keep their text."""
+"""Pages that aren't articles: lists, profiles and landing pages keep their text.
+
+Tests of how a page is put together when it's read whole ask for the reader that does it; those of
+htmlsift are in test_mainlines.py."""
 
 import pytest
 
@@ -46,7 +49,8 @@ def test_a_page_of_cards_is_not_cut_down_to_its_cookie_notice(advanced, fmt):
 
 
 def test_a_card_is_read_as_lines_and_not_as_one_run_of_words():
-    content = read(html=LISTING.replace("thirty platforms", "<b>thirty</b>\n  platforms"))
+    html = LISTING.replace("thirty platforms", "<b>thirty</b>\n  platforms")
+    content = read(html=html, reader="trafilatura")
     assert "Yokohama station\nAnnouncements in four languages for thirty platforms.\n" in content
 
 
@@ -56,7 +60,8 @@ def test_odd_characters_dont_stop_a_page_from_being_read_whole(character):
 
 
 def test_code_on_a_page_read_whole_keeps_its_lines():
-    content = read(html=LISTING.replace(CARDS[2][1], "<pre>first <b>line</b>\nsecond line</pre>"))
+    html = LISTING.replace(CARDS[2][1], "<pre>first <b>line</b>\nsecond line</pre>")
+    content = read(html=html, reader="trafilatura")
     assert "first line\nsecond line\n" in content
 
 
@@ -148,13 +153,14 @@ def test_a_table_on_a_page_read_whole_keeps_its_rows():
     table = """<table><thead><tr><th>Hall</th><th>Seats</th></tr></thead>
         <tbody><tr><td><p>North <b>wing</b></p></td><td>12<br>and 3</td><td></td></tr>
         </tbody></table>"""
-    content = read(html=LISTING.replace(CARDS[2][1], table))
+    content = read(html=LISTING.replace(CARDS[2][1], table), reader="trafilatura")
     assert "| Hall | Seats |\n| North wing | 12 and 3 |\n" in content
 
 
 def test_a_table_used_for_layout_is_read_block_by_block():
     cell = "<td><div>First block</div><div>Second block</div></td>"
-    content = read(html=LISTING.replace(CARDS[2][1], f"<table><tr>{cell}{cell}</tr></table>"))
+    html = LISTING.replace(CARDS[2][1], f"<table><tr>{cell}{cell}</tr></table>")
+    content = read(html=html, reader="trafilatura")
     assert "First block\nSecond block\n" in content
 
 

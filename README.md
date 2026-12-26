@@ -50,7 +50,7 @@ and what it doesn't.
 - **Audit log**, on by default: one JSON line per search, extract, crawl and map, from REST and MCP, with the key's name, every page fetched, a SHA-256 of the text returned for each page, and refusals. With a signing key, which the Docker setup makes for you, edits and deletions show. [More](#audit-log)
 - **Hidden-content cleaning**: drops hidden elements and invisible Unicode from page text, and flags instruction-like phrases. [More](#hidden-content-cleaning)
 - **Six search providers**: SearXNG (no key), Brave, Exa, Mojeek, Parallel or Tavily, in a fallback chain. [More](#search-providers)
-- **Extraction** of clean markdown or text with [trafilatura](https://github.com/adbar/trafilatura); **ranking** with BM25 blended with the engine's order; `advanced` depth returns each page's most relevant chunks
+- **Extraction** of clean markdown or text with [htmlsift](https://github.com/koivualeksi/htmlsift), a small model that runs on the CPU, and [trafilatura](https://github.com/adbar/trafilatura); **ranking** with BM25 blended with the engine's order; `advanced` depth returns each page's most relevant chunks
 - **Crawling and site maps** with depth, breadth, limit and path/domain filters
 - **Answers** (`include_answer`) written by Claude from the retrieved results, optional
 - **MCP server** for Claude Code, Claude Desktop, Cursor and other clients, over HTTP at `/mcp` or stdio with `siftdog mcp`; the same policies apply
@@ -852,7 +852,7 @@ Environment variables (see `.env.example`): `KEY_STORE`, `API_KEYS`, `ALLOW_NO_A
 `SEARCH_PROVIDERS`, `SEARXNG_URL`, `BRAVE_API_KEY`, `EXA_API_KEY`, `MOJEEK_API_KEY`,
 `PARALLEL_API_KEY`, `TAVILY_API_KEY`, `SANITIZE_CONTENT`, `WITHHOLD_COMMANDS`, `ANSWER_ENABLED`,
 `ANSWER_MODEL`, `ANSWER_EFFORT`, `FETCH_TIMEOUT`, `FETCH_CONCURRENCY`, `FETCH_MAX_BYTES`,
-`EXTRACT_TIMEOUT`, `ALLOW_PRIVATE_NETWORKS`, `CRAWL_MAX_LIMIT`, `BROWSER_URL`, `RENDER_TIMEOUT`,
+`EXTRACT_TIMEOUT`, `PAGE_READER`, `ALLOW_PRIVATE_NETWORKS`, `CRAWL_MAX_LIMIT`, `BROWSER_URL`, `RENDER_TIMEOUT`,
 `RENDER_CONCURRENCY`, `RENDER_MAX_REQUESTS`, `RENDER_BUDGET`, `MCP_ALLOWED_HOSTS`, `MCP_STATELESS`.
 
 `FETCH_CONCURRENCY` (10) is how many pages one agent fetches at once, so an agent reading slow sites
@@ -862,6 +862,11 @@ holds up itself rather than the others. All agents together fetch at most four t
 separate processes (up to four, of up to 2 GB each on Linux), so one that takes too long or too much memory
 fails by itself, and the server carries on. Megabytes of plain text can take that long too: raise it to read
 such pages.
+
+`PAGE_READER` (`htmlsift`) is what picks out a page's main content. htmlsift's model comes with
+Siftdog and runs in the processes above: nothing is downloaded, and no page leaves your server. It
+keeps or drops whole lines and rewrites none. trafilatura still reads pages that are very large or
+on which htmlsift finds little, and every page with `PAGE_READER=trafilatura`.
 
 `MCP_ALLOWED_HOSTS` lists the hostnames the `/mcp` endpoint answers besides `localhost`, for
 example `search.example.com,search.example.com:*`. Requests addressed to any other host get
@@ -884,3 +889,6 @@ says what stays free and how to ask about support. The "Siftdog" name is covered
 separately by the [trademark policy](TRADEMARKS.md): use the code freely, but forks and hosted
 services need a different name. Tavily is a trademark of its owner; Siftdog is an independent
 project, not affiliated with or endorsed by Tavily.
+
+The model of htmlsift that comes with Siftdog, in `src/siftdog/htmlsift_mini`, is by Aleksi Koivu, under the
+[Apache License 2.0](src/siftdog/htmlsift_mini/LICENSE).

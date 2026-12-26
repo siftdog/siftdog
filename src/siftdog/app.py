@@ -105,7 +105,7 @@ async def service_context(settings: Settings) -> AsyncIterator[SearchService]:
         renderer = None
         if settings.browser_url:
             renderer = await stack.enter_async_context(Renderer.open(settings, fetcher))
-        extractor = Extractor(settings.extract_timeout)
+        extractor = Extractor(settings.extract_timeout, reader=settings.page_reader)
         stack.callback(extractor.close)
         extractor.warm_up()
         yield SearchService(
