@@ -44,6 +44,16 @@ MAX_CONNECTIONS = 100  # of an HTTP client, at least: httpx's default
 # What pages are asked for with. Some sites (crates.io) answer a client that doesn't name HTML
 # with 404. A rendered page's files are asked for with the browser's own Accept instead.
 ACCEPT_PAGE = "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.5"
+# What a browser sends when it opens a page, besides Accept and Accept-Language (ACCEPT_LANGUAGE).
+# Some sites refuse a client that sends none of them, whatever it is. The User-Agent still says
+# this is Siftdog: a site that refuses Siftdog by name still does.
+NAVIGATION_HEADERS = {
+    "Upgrade-Insecure-Requests": "1",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "none",
+    "Sec-Fetch-User": "?1",
+}
 TEXT_TYPES = ("text/html", "application/xhtml+xml", "text/plain", "application/xml", "text/xml")
 # Read as they are, like text/plain; so are types ending in +json or +yaml (see `is_plain`).
 PLAIN_TYPES = {
@@ -447,8 +457,11 @@ class Fetcher:
 
     async def _fetch(self, url: str, allow: Callable[[str], bool] | None = None) -> Page:
         set_cookies: list[SetCookie] = []
+        headers = {"Accept": ACCEPT_PAGE, **NAVIGATION_HEADERS}
+        if language := self._settings.accept_language.strip():
+            headers["Accept-Language"] = language
         page = await self._follow(
-            url, allow, self._read_page, headers={"Accept": ACCEPT_PAGE}, set_cookies=set_cookies
+            url, allow, self._read_page, headers=headers, set_cookies=set_cookies
         )
         page.set_cookies = cookies_for(page.url, set_cookies)
         return page
