@@ -79,7 +79,8 @@ class Settings(BaseSettings):
     # before they reach the caller (prompt-injection defence); see sanitize.py.
     sanitize_content: bool = True
     # Put a note in place of passages that command an AI agent in so many words ("ignore all
-    # previous instructions"). Only while sanitize_content is on.
+    # previous instructions"), and of sentences that ask for private information to be sent to an
+    # email address. Only while sanitize_content is on.
     withhold_commands: bool = True
 
     # Extra Host headers the MCP endpoint (/mcp) accepts besides localhost, e.g.

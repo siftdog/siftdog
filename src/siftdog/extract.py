@@ -29,6 +29,7 @@ from .sanitize import (
     strip_hidden_html,
     strip_invisible,
     withhold_commands,
+    withhold_requests,
     without_elements,
 )
 from .siblings import group_siblings
@@ -129,7 +130,9 @@ def extract(
                 doc.content, wrapped=is_plain(page.content_type)
             )
             doc.title, n_title = withhold_commands(doc.title)
-            report.withheld_passages = n_content + n_title
+            doc.content, asked = withhold_requests(doc.content, wrapped=is_plain(page.content_type))
+            doc.title, asked_in_title = withhold_requests(doc.title)
+            report.withheld_passages = n_content + n_title + asked + asked_in_title
         if report:
             doc.sanitized = report.as_dict()
             if note:

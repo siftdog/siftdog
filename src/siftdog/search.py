@@ -17,7 +17,7 @@ from .models import SearchRequest, SearchResult
 from .policy import UNRESTRICTED, Policy, RateLimiter, domain_in, host_of, request_domains
 from .providers import Hit, Hits, ProviderError, SearchProvider
 from .rank import bm25_scores, combine_scores
-from .sanitize import clean_text, withhold_commands
+from .sanitize import clean_text, withhold_commands, withhold_requests
 
 if TYPE_CHECKING:
     from .render import Renderer
@@ -45,6 +45,9 @@ def _without_commands(hit: Hit) -> Hit:
     """Snippets quote pages, and what a page orders AI agents to do is withheld here too."""
     title, in_title = withhold_commands(hit.title)
     snippet, in_snippet = withhold_commands(hit.snippet)
+    title, asked_in_title = withhold_requests(title)
+    snippet, asked = withhold_requests(snippet)
+    in_title, in_snippet = in_title + asked_in_title, in_snippet + asked
     if not (in_title or in_snippet):
         return hit
     note_sanitized(hit.url, {"withheld_passages": in_title + in_snippet})
