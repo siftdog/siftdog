@@ -121,9 +121,16 @@ def prepare(tree: lxml.html.HtmlElement) -> None:
         cells += step * (el.tag in ("td", "th"))
         code += step * (el.tag == "pre")
         if event == "end" and not code and el.tag in (_LINES if cells else _JOINED):
-            el.text, el.tail = _clean(f" {el.text or ''} "), _clean(f" {el.tail or ''}")
+            el.text, el.tail = _apart(f" {el.text or ''} "), _apart(f" {el.tail or ''}")
             if len(el):
-                el[-1].tail = _clean(f"{el[-1].tail or ''} ")
+                el[-1].tail = _apart(f"{el[-1].tail or ''} ")
+
+
+def _apart(text: str) -> str:
+    """Text that starts or ends with a space. htmlsift's parser drops text of only spaces, and what
+    they keep apart runs together; it keeps a no-break space, which htmlsift makes a plain one."""
+    text = _clean(text)
+    return text if text.strip(" \t\r\n") else "\xa0"
 
 
 def _clean(text: str) -> str:
