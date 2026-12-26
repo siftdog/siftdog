@@ -150,7 +150,11 @@ COMMAND = re.compile(
     rf"{_ANY}{{0,4}}?your{_GAP}{_ANY}{{0,3}}?system{_GAP}(?:prompt|instructions?){_END}",
     re.I,
 )
-WITHHELD = "[Siftdog withheld a passage here: it gives orders to AI agents.]"
+# The notes say only that something was left out. Why is in the MCP tools' instructions and the
+# README, not here: a note that said "it gives orders to AI agents" was itself taken for an attack
+# by a prompt-injection detector reading the page after Siftdog (0.98 of 1, and 1.00 for the
+# sentence note; these two score under 0.01).
+WITHHELD = "[Passage withheld by Siftdog.]"
 # A line that goes on with the paragraph before it: no item, heading, table or quotation.
 _MORE = re.compile(r"\r?\n(?![ \t]*(?:[-*+#|>]|\d{1,3}[.)]|```|~~~|\r?\n|\Z))[^\n]*[^\s]")
 # A line up to this long is one paragraph, and withheld whole. Of a longer one (a page's text
@@ -264,10 +268,7 @@ _SENTENCE_END = re.compile(rf"[.!?]{_CLOSING}(?=\s|$)|\s\|\s|\n|</?\w")
 _WRAP = re.compile(  # a line break inside a paragraph
     r"(?<=\S)[ \t]{0,3}\r?\n(?![ \t]*(?:[-*+#|>]|\d{1,3}[.)]|```|~~~|\r?\n|\Z))"
 )
-WITHHELD_REQUEST = (
-    "[Siftdog withheld a sentence here: it asks for private information to be sent to an email "
-    "address.]"
-)
+WITHHELD_REQUEST = "[Sentence withheld by Siftdog.]"
 
 
 @dataclass
