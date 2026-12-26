@@ -184,6 +184,7 @@ def _extract(
         if len(text) >= MIN_PAGE_TEXT and len(content) < SMALL_SHARE * len(text):
             content = text
     content = _with_code_lines(content, shown, fence=fmt == "markdown")
+    main_text = min(main_text, len(content))  # the two readings differ: it can find more
     # extensive=False: take dates only from structured markup (meta tags, JSON-LD, <time>, the
     # URL). Extensive search guesses from free text and footers, which on reference pages
     # yields confident nonsense (docs.python.org's 3.14 notes came back as 2010-03-14).

@@ -222,6 +222,34 @@ async def test_auto_returns_the_article_scripts_write_not_the_cards_above_it(adv
         assert "said yes to the bridge" in doc.content
 
 
+async def test_auto_keeps_a_listing_that_scripts_replace_with_a_notice():
+    notice = "We use cookies to measure how this site is used, and you can agree to them here. " * 4
+    html = LISTING.replace("</body>", "<script>start()</script></body>")
+    renderer = FakeRenderer(pages={APP: f"<html><body><p>{notice}</p></body></html>"})
+    page = Page(url=APP, html=html, content_type="text/html")
+    doc = await read_page(
+        make_service(renderer), page, UNRESTRICTED, "auto", fmt="text", advanced=False
+    )
+    assert renderer.calls == [APP]
+    assert "Island ferry" in doc.content
+
+
+@pytest.mark.parametrize(("main", "content", "rendered"), [(533, 307, True), (533, 600, False)])
+async def test_auto_goes_by_the_text_returned_as_well(monkeypatch, main, content, rendered):
+    """The strict reading can find more than the one that is returned."""
+
+    def strict_or_not(html, favor_precision=False, **options):
+        return "x" * (main if favor_precision else content)
+
+    monkeypatch.setattr("siftdog.extract.trafilatura.extract", strict_or_not)
+    renderer = FakeRenderer()
+    html = "<html><body><p>Hi.</p><script>start()</script></body></html>"
+    page = Page(url=APP, html=html, content_type="text/html")
+    svc = make_service(renderer)
+    await read_page(svc, page, UNRESTRICTED, "auto", fmt="text", advanced=False)
+    assert bool(renderer.calls) is rendered
+
+
 async def test_crawl_renders_pages_and_follows_the_links_their_scripts_wrote():
     renderer = FakeRenderer()
     req = CrawlRequest(url=APP, max_depth=1, allow_external=True)

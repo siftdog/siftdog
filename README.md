@@ -777,7 +777,8 @@ Some pages arrive as an empty shell, and their scripts fetch and write the text 
 from its HTML, such a page gives little or nothing. With a browser configured (`BROWSER_URL`),
 `/extract` and `/crawl` give a page to Chromium when its HTML has fewer than 500 characters of
 text, or little that looks like main content, and the page has scripts. They then read the text the
-scripts leave, and return the longer of the two. Other pages are read from
+scripts leave, and return the reading with more main content, or
+the longer one if neither has much. Other pages are read from
 their HTML as before, at the same speed. The Docker Compose files include the browser.
 
 `render_js` in the request decides per call: `"auto"` (the default) as above, `true` to render
