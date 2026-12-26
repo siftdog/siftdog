@@ -91,6 +91,41 @@ def test_a_line_before_one_that_stays_stays(scored):
     assert mainlines.main_lines(html, fmt="text", more=True) == "one\nthree"
 
 
+def cards(titles: list[str], card: str) -> str:
+    return f"<html><body><div>{''.join(card.format(t) for t in titles)}</div></body></html>"
+
+
+TITLES = [f"Card title number {n}." for n in range(1, 61)]
+
+
+@pytest.mark.parametrize(
+    "card",
+    [
+        "<div class=c><a href=/p><div>{0}</div></a><div>A short text for readers.</div></div>",
+        "<div class=c><a href=/p><div>{0}</div></a></div>",
+        "<div class=c><h3>{0}</h3><p>A short text about it for readers.</p></div>",
+    ],
+)
+@pytest.mark.parametrize("count", [20, 60])
+def test_no_card_of_a_list_is_left_out(card, count):
+    content = read(cards(TITLES[:count], card))
+    assert [title for title in TITLES[:count] if title not in content] == []
+
+
+def test_a_list_stays_whole_only_if_most_of_it_stays(scored):
+    page = cards(["One", "Two", "Three", "Four", "Five"], "<div class=c><b>{0}</b></div>")
+    scored(0.9, 0.01, 0.9, 0.9, 0.01)  # 3 of 5: under KEEP_ALIKE
+    assert mainlines.main_lines(page, fmt="text", more=False) == "One\nThree\nFour"
+    scored(0.9, 0.9, 0.9, 0.9, 0.01)
+    assert mainlines.main_lines(page, fmt="text", more=False).endswith("Four\nFive")
+
+
+def test_paragraphs_of_one_text_are_judged_one_by_one(scored):
+    page = f"<html><body><article>{'<p>Read.</p>' * 5}<p>Subscribe</p></article></body></html>"
+    scored(0.9, 0.9, 0.9, 0.9, 0.9, 0.01)
+    assert "Subscribe" not in mainlines.main_lines(page, fmt="text", more=False)
+
+
 def test_a_table_keeps_its_header_and_not_the_one_of_the_table_before(scored):
     table = "<table><tr><th>{0}</th></tr><tr><td>{0}1</td></tr><tr><td>{0}2</td></tr></table>"
     html = table.format("a") + table.format("b")

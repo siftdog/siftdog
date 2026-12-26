@@ -24,6 +24,12 @@ KEEP_MORE = 0.05  # for advanced depth, and for code, which is rarely clutter
 # A line htmlsift is less sure of stays when the next one does: it can be its title, as on a card.
 KEEP_BEFORE = 0.05
 
+# htmlsift judges each line by itself, so of a list of cards that are all alike it can leave out a
+# few. When at least this share of ALIKE or more lines from the same place in such entries stays,
+# all of them do. Of 545 pages from the web, this changed 47, and the text was as good overall.
+KEEP_ALIKE = 0.7
+ALIKE = 5
+
 # Larger pages aren't given to htmlsift. The time it takes grows with the square of an element's
 # children (200,000 list items: over 45 seconds), and its memory with the text (1 MB of Chinese:
 # 1 GB). Of 543 pages from the web, the largest had 1,744 children in one element, 8,934 elements,
@@ -163,6 +169,7 @@ def main_lines(html: str, *, fmt: str, more: bool) -> str:
 
     # What is kept or left out as one: a line, a table's row, or a whole block of code.
     parts: list[tuple[float, _Line]] = []
+    places: list[Any] = []  # the element each part is from
     i = 0
     while i < len(blocks):
         end = i + 1
@@ -178,15 +185,25 @@ def main_lines(html: str, *, fmt: str, more: bool) -> str:
             end += starts
         elif blocks[i].strip("> ") and not _is_fence(blocks, flags, i, FLAG_PRE):
             parts.append((float(scores[i]), _text(blocks[i], plain[i])))
+        if len(parts) > len(places):
+            places.append(min(sources[i], key=_depth, default=None))
         i = end
-    return _join(_kept(parts, KEEP_MORE if more else KEEP), fmt)
+    return _join(_kept(parts, places, KEEP_MORE if more else KEEP), fmt)
 
 
-def _kept(parts: list[tuple[float, _Line]], bar: float) -> list[_Line]:
+def _depth(el: lxml.html.HtmlElement) -> int:
+    return sum(1 for _ in el.iterancestors())
+
+
+def _kept(parts: list[tuple[float, _Line]], places: list[Any], bar: float) -> list[_Line]:
     keep = [score > (KEEP_MORE if line.kind == "code" else bar) for score, line in parts]
     for n in range(len(parts) - 1):
         if parts[n][0] > KEEP_BEFORE and parts[n + 1][0] > bar:
             keep[n] = True
+    for alike in _alike(parts, places):
+        if sum(keep[n] for n in alike) >= KEEP_ALIKE * len(alike):
+            for n in alike:
+                keep[n] = True
     header = None  # of the table that the next rows are in
     for n, (_, line) in enumerate(parts):
         if line.kind == "header":
@@ -196,6 +213,32 @@ def _kept(parts: list[tuple[float, _Line]], bar: float) -> list[_Line]:
         elif line.kind != "row":
             header = None
     return [line for (_, line), kept in zip(parts, keep, strict=True) if kept]
+
+
+def _alike(parts: list[tuple[float, _Line]], places: list[Any]) -> list[list[int]]:
+    """The lines that have the same place in entries that repeat, such as the titles of cards."""
+    groups: dict[int, list[int]] = {}
+    # A place is the tags and classes from the top of the page down. Each has a number, which the
+    # places below it are told apart by.
+    numbers: dict[tuple, int] = {}
+    known: dict[Any, int] = {None: 0}
+    for n, ((_, line), el) in enumerate(zip(parts, places, strict=True)):
+        if el is None or line.kind not in ("", "list"):
+            continue
+        for above in [*reversed(list(el.iterancestors())), el]:
+            if above not in known:
+                place = (known[above.getparent()], above.tag, above.get("class"))
+                known[above] = numbers.setdefault(place, len(numbers) + 1)
+        groups.setdefault(known[el], []).append(n)
+    return [
+        group
+        for group in groups.values()
+        # Paragraphs of one text have the same place too, but one parent.
+        if len(group) >= ALIKE
+        and (
+            places[group[0]].tag != "p" or len({places[n].getparent() for n in group}) == len(group)
+        )
+    ]
 
 
 def _is_separator(line: str) -> bool:
