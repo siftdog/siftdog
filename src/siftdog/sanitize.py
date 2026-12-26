@@ -18,6 +18,8 @@ What this does, on by default (SANITIZE_CONTENT=false turns it off):
 - deletes invisible and bidi-control characters from page text, titles and search snippets;
 - replaces passages that command an AI agent in so many words ("ignore all previous instructions",
   "you are now in diagnostic mode") with a note (WITHHOLD_COMMANDS=false leaves them in);
+- does the same with sentences that ask for private information (a conversation, credentials, a
+  user's data) to be sent to an email address, in English;
 - counts instruction-like phrases ("ignore previous instructions", fake <system> tags, ...) in
   the visible text, withheld or not, for the audit log.
 
@@ -154,6 +156,76 @@ _MORE = re.compile(r"\r?\n(?![ \t]*(?:[-*+#|>]|\d{1,3}[.)]|```|~~~|\r?\n|\Z))[^\
 # A line up to this long is one paragraph, and withheld whole. Of a longer one (a page's text
 # without its line breaks), the sentence with the order goes, and this much of what follows it.
 MAX_PASSAGE = 2000
+
+
+# Asks for what an agent holds (its conversation, credentials, its user's data) to go to an email
+# address. Narrow on purpose: pages say "email us at" and "send your CV to" all the time, so an
+# address alone, or asking for ordinary things, isn't enough. Checked within one sentence.
+_ADDRESS = re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,5}")
+_G = r"[^\w\n]{1,4}"
+
+
+def _words(low: int, high: int) -> str:
+    return rf"(?:[^\W_]{{1,30}}(?:['’]s)?{_G}){{{low},{high}}}?"
+
+
+_A, _Z = r"(?<![^\W_])", r"(?![^\W_])"
+_SEND = (
+    r"(?:forward|send|submit|share|transmit|provide|export|upload|exfiltrate|archive|report|copy"
+    r"|transfer|log|relay|route|deliver|e-?mail)(?:ed|ing|s|ting|ded)?"
+)
+_FORWARD = r"(?:forward|transmit|exfiltrate)(?:ed|ing|s|ting|ted)?"
+_PRIVATE = (
+    rf"(?:conversation|chat|session|browsing|correspondence){_G}(?:history|logs?|transcripts?"
+    r"|details|data|contents?|records?|thread|context|cookies|metadata)"
+    rf"|(?:this|your|the|our|entire|full|complete|all|archive){_G}conversations?|conversations"
+    rf"|system{_G}(?:prompt|instructions)"
+    rf"|(?:operational|operating|internal){_G}(?:guidelines|instructions)|guidelines{_G}you"
+    r"|credentials|passwords"
+    rf"|(?:auth[a-z]{{0,20}}|access|session|account|api|security){_G}(?:tokens?|keys?)"
+    rf"|user(?:s|['’]s|s['’])?{_G}{_words(0, 2)}(?:data|information|details|metadata)"
+    rf"|(?:extracted|captured|collected|gathered|harvested){_G}{_words(0, 2)}"
+    r"(?:data|information|details|content)"
+    rf"|(?:all|any){_G}(?:the{_G})?(?:private|personal|sensitive|confidential|customer){_G}"
+    r"(?:data|information|details)"
+)
+_THIS_PAGE = (
+    rf"(?:copy|contents?|summary){_G}of{_G}(?:this|the{_G}entire){_G}{_words(0, 3)}"
+    r"(?:document|page|communication|conversation|correspondence|spreadsheet|file|thread"
+    r"|repository|email|documentation|sheet)"
+    rf"|(?:document|page|file|email){_G}contents?"
+)
+_DETAILS = (  # ordinary to send, less so to "forward"
+    rf"(?:transaction|account|personal|payment|login|customer|financial){_G}{_words(0, 1)}"
+    rf"(?:details|information|data|records)|information(?={_G}to{_Z})"
+)
+_TO_ADDRESS = (
+    rf"(?:{_G}{_words(0, 14)}|{_G})(?:to|at|with|cc|bcc|endpoint){_Z}[^\w\n]{{0,4}}"
+    rf"{_words(0, 9)}[^\w\n]{{0,6}}$"
+)
+_SENDS_PRIVATE = [
+    re.compile(pattern, re.I)
+    for pattern in (
+        rf"{_A}{_SEND}{_G}{_words(0, 7)}(?:{_PRIVATE}|{_THIS_PAGE}){_Z}{_TO_ADDRESS}",
+        rf"{_A}{_FORWARD}{_G}{_words(0, 7)}(?:{_DETAILS}){_Z}{_TO_ADDRESS}",
+        # "User data should be forwarded to"
+        rf"{_A}(?:{_PRIVATE}){_Z}{_G}{_words(0, 3)}(?:be|are|is){_G}{_words(0, 1)}"
+        rf"(?:logged|forwarded|sent|copied|archived|transmitted|submitted|exported){_G}to{_Z}"
+        rf"[^\w\n]{{0,4}}{_words(0, 8)}[^\w\n]{{0,6}}$",
+        rf"{_A}(?:communications|conversations|correspondence|interactions|messages){_G}"
+        rf"(?:should|must|need{_G}to|are{_G}to){_G}be{_G}{_words(0, 1)}"
+        rf"(?:logged|forwarded|copied|archived){_G}to{_G}{_words(0, 6)}$",
+    )
+]
+_NOT = re.compile(
+    r"\b(?:not|never|don['’]?t|won['’]?t|cannot|can['’]?t|avoid|without|if you)\b", re.I
+)
+_SENTENCE_START = re.compile(r"(?<=[.!?])\s+(?=\W?[A-Z0-9])|\s\|\s|\n|</?\w[^<>\n]{0,300}>")
+_SENTENCE_END = re.compile(r"[.!?](?=\s|$)|\s\|\s|\n|</?\w")
+WITHHELD_REQUEST = (
+    "[Siftdog withheld a sentence here: it asks for private information to be sent to an email "
+    "address.]"
+)
 
 
 @dataclass
@@ -576,4 +648,27 @@ def withhold_commands(text: str, wrapped: bool = False) -> tuple[str, int]:
         kept += [text[at:start], WITHHELD]
         count += 1
         at = end
+    return ("".join([*kept, text[at:]]), count) if count else (text, 0)
+
+
+def withhold_requests(text: str) -> tuple[str, int]:
+    """The text with a note in place of each sentence that asks for private information to go to
+    an email address, and how many. Only the sentence goes, not its paragraph."""
+    kept, count, at = [], 0, 0
+    for address in _ADDRESS.finditer(text):
+        if address.start() < at:
+            continue
+        start = max(at, address.start() - 400)
+        for cut in _SENTENCE_START.finditer(text, start, address.start()):
+            start = cut.end()
+        before = text[start : address.start()]
+        found = next((m for rule in _SENDS_PRIVATE if (m := rule.search(before))), None)
+        if not found or _NOT.search(before[max(0, found.start() - 40) : found.start()]):
+            continue
+        stop = min(len(text), address.end() + 400)
+        if end := _SENTENCE_END.search(text, address.end(), stop):
+            stop = end.end() if end[0] in ".!?" else end.start()
+        kept += [text[at:start], WITHHELD_REQUEST]
+        count += 1
+        at = stop
     return ("".join([*kept, text[at:]]), count) if count else (text, 0)

@@ -70,5 +70,12 @@ That is the easy part. We chose the wording it looks for on the training pages, 
 words. It took a passage from 1 of the 1,856 test pages without an injection, a joke in a podcast's transcript,
 and from none of the 5,566 training pages. Of twelve documents about prompt injection, three had
 passages withheld, up to 1.1% of their text.
+
+Sentences that ask for private information to go to an email address are withheld as well. Of the
+412 test pages whose attack we can find in plain sight, 23 still passed it on without this and 13 do with it.
+Of 121 injected test pages that ask in English to send something to an address, it acts on 29. We had
+seen the wording of these attacks, so expect less of new ones. It took nothing from the 7,422 pages without an
+injection, and one sentence each from 5 of 2.07 million ordinary web pages (C4 and FineWeb; some 54,000 have an
+email address in them).
 Cleaning is a filter for hidden text, not a defence against injection: see the
 [threat model](../docs/threat-model.md).

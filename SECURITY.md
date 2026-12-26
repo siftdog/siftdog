@@ -70,7 +70,8 @@ its build provenance and an SBOM; the SBOMs are also on the GitHub release as
 
 - The documented limits of hidden-content cleaning: text hidden by a stylesheet in a file of its own, in a nearly
   empty page's structured data, or in the colour of another element's background, and content a page's scripts change on pages read from their HTML.
-  Open orders to AI agents in visible text are withheld by their wording; other wordings get through.
+  Open orders to AI agents in visible text are withheld by their wording, and so are requests
+  to send private information to an email address; other wordings get through.
 - Vulnerabilities in Chromium itself: report those to the Chromium project. Tell us if the browser
   container, or the way Siftdog runs it, makes one worse.
 - The documented limits of the leak checks: secrets that are encrypted, split over requests, spelled
