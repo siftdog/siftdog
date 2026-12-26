@@ -1,3 +1,5 @@
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -75,3 +77,10 @@ async def test_the_model_is_sent_the_bounded_results():
     results = [result(n, raw="z" * 1_000_000) for n in range(20)]
     assert await AnswerGenerator(Settings(), client=client).generate("q", results, "basic") == "ok"
     assert len(sent["messages"][0]["content"]) < TOTAL_CHARS + 20 * 200
+
+
+def test_the_sdk_is_not_loaded_before_it_is_needed():
+    """It doubles the time that the server takes to start."""
+    code = "import sys, siftdog.app; print('anthropic' in sys.modules)"
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert run.stdout == "False\n"
