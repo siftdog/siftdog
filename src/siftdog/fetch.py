@@ -34,6 +34,7 @@ import httpx
 
 from . import charsets
 from .audit import note_fetch, note_leaks
+from .botauth import load_signer
 from .config import Settings
 from .leaks import scan_all
 from .pdf import PDF_TYPES, UNNAMED_TYPES, looks_like_pdf
@@ -373,6 +374,8 @@ class Fetcher:
         self._client = client
         self._public_client = public_client or client
         self._settings = settings
+        # Signs each request, if the settings say so (see botauth.py); the app serves its keys.
+        self.signer = load_signer(settings.web_bot_auth_key, settings.web_bot_auth_agent)
         self.sanitize = settings.sanitize_content  # read by callers of extract()
         self.withhold = settings.sanitize_content and settings.withhold_commands  # so is this
         self.archive = settings.archive_fallback  # and this (see archive.py)
@@ -501,6 +504,7 @@ class Fetcher:
                     headers=httpx.Headers(
                         {
                             **headers,
+                            **(self.signer.headers(url) if self.signer else {}),
                             "User-Agent": self._settings.user_agent,
                             "Accept-Encoding": ACCEPT_ENCODING,
                         },

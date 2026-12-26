@@ -64,6 +64,11 @@ class Settings(BaseSettings):
     # Sent with page fetches, as browsers send one: some sites refuse a client without it. It can
     # change which language a site answers in. Empty sends none.
     accept_language: str = "en-US,en;q=0.9"
+    # Sign every request to a site in this server's name (Web Bot Auth; see botauth.py): the path
+    # of an Ed25519 private key (PEM), and the https address where its public key is published,
+    # which can be this server's own. Set both or neither.
+    web_bot_auth_key: str = ""
+    web_bot_auth_agent: str = ""
     # Allow fetching private/loopback addresses. Keep off for any public deployment (SSRF).
     allow_private_networks: bool = False
 

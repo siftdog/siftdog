@@ -881,7 +881,7 @@ Environment variables (see `.env.example`): `KEY_STORE`, `API_KEYS`, `ALLOW_NO_A
 `ANSWER_ENABLED`,
 `ANSWER_MODEL`, `ANSWER_EFFORT`, `FETCH_TIMEOUT`, `FETCH_CONCURRENCY`, `FETCH_MAX_BYTES`,
 `ARCHIVE_FALLBACK`, `ACCEPT_LANGUAGE`,
-`EXTRACT_TIMEOUT`, `PAGE_READER`, `ALLOW_PRIVATE_NETWORKS`, `CRAWL_MAX_LIMIT`, `BROWSER_URL`, `RENDER_TIMEOUT`,
+`EXTRACT_TIMEOUT`, `PAGE_READER`, `WEB_BOT_AUTH_KEY`, `WEB_BOT_AUTH_AGENT`, `ALLOW_PRIVATE_NETWORKS`, `CRAWL_MAX_LIMIT`, `BROWSER_URL`, `RENDER_TIMEOUT`,
 `RENDER_CONCURRENCY`, `RENDER_MAX_REQUESTS`, `RENDER_BUDGET`, `MCP_ALLOWED_HOSTS`, `MCP_STATELESS`.
 
 With `ARCHIVE_FALLBACK=true`, `/extract` answers for a page that is gone (its site says 404 or
@@ -899,6 +899,18 @@ in; set it to your readers' languages, or to nothing to send none. A site that a
 check instead of the page ("Just a moment...") counts as having refused: the page fails with
 `refused by the site: it answered with a bot check, not the page`, and the check's own words are
 never returned as the page's.
+
+Siftdog can sign its requests, so that a site, or the network in front of it, can check that a
+request saying it is Siftdog's is this server's ([Web Bot Auth](https://developers.cloudflare.com/bots/reference/bot-verification/web-bot-auth/),
+HTTP Message Signatures). Make an Ed25519 key (`openssl genpkey -algorithm ed25519 -out
+bot-auth.pem`), set `WEB_BOT_AUTH_KEY` to its path and `WEB_BOT_AUTH_AGENT` to the `https` address
+where the public key is published. The server publishes it itself, signed, at
+`/.well-known/http-message-signatures-directory` (no API key needed), so that address can be the
+server's own. Every request to a site then carries `Signature-Agent`, `Signature-Input` and
+`Signature` headers: each signature is for one host and lasts a minute. To be let through as a
+signed agent by a network that keeps a list of them, register the directory's address with it;
+with Cloudflare, that is its bot submission form. Signing doesn't get a request past a site that
+refuses bots: it lets a site that wants to allow this server tell it from one that only says so.
 
 `FETCH_CONCURRENCY` (10) is how many pages one agent fetches at once, so an agent reading slow sites
 holds up itself rather than the others. All agents together fetch at most four times as many.

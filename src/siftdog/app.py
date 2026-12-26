@@ -10,13 +10,14 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from . import __version__
 from .answer import AnswerGenerator
 from .audit import AuditLog
+from .botauth import DIRECTORY_PATH
 from .config import Settings, get_settings
 from .detector import problem as detector_problem
 from .extractor import Extractor
@@ -310,6 +311,16 @@ def create_app(
     @app.get("/health")
     async def health() -> dict:
         return {"status": "ok"}
+
+    @app.get(DIRECTORY_PATH, include_in_schema=False)
+    async def key_directory(request: Request, service: SearchService = Depends(svc)) -> Response:
+        """The public key requests are signed with (WEB_BOT_AUTH_KEY), for whoever checks them:
+        no API key is asked for. 404 when requests aren't signed."""
+        signer = getattr(service.fetcher, "signer", None)
+        if signer is None:
+            raise HTTPException(404, detail={"error": "not found"})
+        host = request.headers.get("host", "")
+        return Response(signer.directory(), headers=signer.directory_headers(host))
 
     @app.post("/search", response_model=SearchResponse, response_model_exclude_none=False)
     async def search(
