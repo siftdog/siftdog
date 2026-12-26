@@ -3,11 +3,13 @@
 import html
 import logging
 import re
-
-import anthropic
+from typing import TYPE_CHECKING
 
 from .config import Settings
 from .models import SearchResult
+
+if TYPE_CHECKING:
+    import anthropic
 
 log = logging.getLogger(__name__)
 
@@ -53,7 +55,12 @@ def sources(results: list[SearchResult]) -> str:
 
 
 class AnswerGenerator:
-    def __init__(self, settings: Settings, client: anthropic.AsyncAnthropic | None = None):
+    def __init__(self, settings: Settings, client: "anthropic.AsyncAnthropic | None" = None):
+        # Here, not at the top: it takes about as long to load as the rest of the server, which can
+        # do without it when ANSWER_ENABLED is off.
+        import anthropic
+
+        self._anthropic = anthropic
         self._settings = settings
         self._client = client or anthropic.AsyncAnthropic()
 
@@ -77,9 +84,9 @@ class AnswerGenerator:
                     }
                 ],
             )
-        except anthropic.APIConnectionError as e:
+        except self._anthropic.APIConnectionError as e:
             raise AnswerError("could not reach the Anthropic API") from e
-        except anthropic.APIStatusError as e:
+        except self._anthropic.APIStatusError as e:
             log.warning("answer generation failed (request %s): %s", e.request_id, e.message)
             raise AnswerError(f"Anthropic API error {e.status_code}") from e
         except TypeError as e:
