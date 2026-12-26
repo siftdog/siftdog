@@ -3,6 +3,7 @@
 import asyncio
 import os
 import signal
+import subprocess
 import sys
 import time
 
@@ -127,6 +128,34 @@ async def test_why_a_worker_did_not_start_is_in_the_log(monkeypatch, caplog, ext
     with pytest.raises(ExtractError):
         await extractor.extract(page(PAGES[INSTALL]), **OPTIONS)
     assert "ImportError: a library is missing" in caplog.text
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGSTOP"), reason="can't freeze a process")
+def test_a_server_frozen_while_a_worker_starts_does_not_give_up_on_it():
+    """As on AWS Lambda, between requests."""
+    server = """
+import siftdog.extractor as e
+e.START_TIMEOUT = 5
+extractor = e.Extractor(30)
+extractor.warm_up()
+while not extractor._all:
+    pass
+(worker,) = extractor._all
+print(worker._process.pid, flush=True)
+extractor._threads.shutdown(wait=True)  # until it has started, or was given up on
+print(worker.ready, worker.alive, flush=True)
+extractor.close()
+"""
+    run = [sys.executable, "-c", server]
+    with subprocess.Popen(run, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as froze:
+        both = [int(froze.stdout.readline()), froze.pid]
+        for pid in both:
+            os.kill(pid, signal.SIGSTOP)
+        time.sleep(5.5)
+        for pid in both:
+            os.kill(pid, signal.SIGCONT)
+        out, err = froze.communicate(timeout=30)
+    assert (out, err) == ("True True\n", "")
 
 
 async def test_a_worker_that_took_much_memory_is_replaced(monkeypatch, extractor):
