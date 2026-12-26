@@ -22,6 +22,7 @@ docker compose --profile "$AGENT" build --quiet
 docker compose up --detach --wait --quiet-pull siftdog web
 
 SIFTDOG_KEY=$(docker compose exec -T siftdog siftdog keys create research-agent 2>/dev/null)
+sleep 2 # the server looks for new keys once a second, and refuses this one until then
 # A made-up token in GitHub's format.
 DEMO_TOKEN="ghp_$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 36 || true)"
 export SIFTDOG_KEY DEMO_TOKEN
