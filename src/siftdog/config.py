@@ -86,6 +86,11 @@ class Settings(BaseSettings):
     # email address. Only while sanitize_content is on.
     withhold_commands: bool = True
 
+    # For a page that is gone (404 or 410), let /extract return the Internet Archive's latest
+    # copy, marked as one (see archive.py). Off by default: the copy is old, and asking for it
+    # tells the Internet Archive which page was asked for.
+    archive_fallback: bool = False
+
     # Extra Host headers the MCP endpoint (/mcp) accepts besides localhost, e.g.
     # "search.example.com,search.example.com:*". Others get 421 (DNS-rebinding protection).
     mcp_allowed_hosts: Annotated[list[str], NoDecode] = Field(default_factory=list)

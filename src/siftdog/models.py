@@ -1,9 +1,9 @@
 """Request/response schemas. Field names and shapes mirror the Tavily API so existing
 Tavily clients (tavily-python, LangChain's TavilySearch, etc.) work by changing the base URL."""
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 Topic = Literal["general", "news"]
 TimeRange = Literal["day", "week", "month", "year", "d", "w", "m", "y"]
@@ -89,6 +89,18 @@ class ExtractResult(BaseModel):
     next_char: NextChar = None
     total_chars: NextChar = None
     text_id: ReadFrom = None  # the start of the whole text's SHA-256, to notice that it changed
+    # Only with ARCHIVE_FALLBACK, when the page is gone and the text is an archived copy's: when
+    # the copy was saved, and its address. In the REST answer too, but only when they are set.
+    archived_at: str | None = None
+    archived_from: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _archive_fields_when_set(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = handler(self)
+        for name in ("archived_at", "archived_from"):
+            if data.get(name) is None:
+                data.pop(name, None)
+        return data
 
 
 class FailedResult(BaseModel):
