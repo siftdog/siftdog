@@ -16,6 +16,7 @@ with warnings.catch_warnings():
     # PySocks isn't installed. Siftdog never uses that downloader: pages come from fetch.py.
     warnings.filterwarnings("ignore", message="SOCKS support in urllib3")
     import trafilatura
+    import trafilatura.metadata
 
 from .audit import note_sanitized
 from .fetch import Page, is_data, is_plain
@@ -30,8 +31,13 @@ from .sanitize import (
     withhold_commands,
     without_elements,
 )
+from .siblings import group_siblings
 
 log = logging.getLogger(__name__)
+
+# extract_metadata also looks for a license, which Siftdog doesn't use, in every footer, and the
+# search takes the square of their number: a minute for 100,000.
+trafilatura.metadata.extract_license = lambda tree: None
 
 # Of each kind, from one page: /crawl and /map check every link against the key's rules, and a page
 # can hold hundreds of thousands.
@@ -66,7 +72,7 @@ _COMMENTS = re.compile(
 )
 
 # Blank lines a file starts with; not the first line's indent, which means something in YAML.
-_BLANK_START = re.compile(r"\A(?:[ \t]*+\r?\n)++")
+_BLANK_START = re.compile(r"\A(?:[ \t]*+\r?\n)+")
 
 
 @dataclass
@@ -153,6 +159,7 @@ def _extract(
 ) -> Document:
     if is_plain(page.content_type):
         return Document(url=page.url, title="", content=_BLANK_START.sub("", html).rstrip())
+    html = group_siblings(html)
 
     url = redact(page.url)  # trafilatura logs it when a page has no content
     shown = without_elements(html, unshown=sanitize, menus=not advanced)
