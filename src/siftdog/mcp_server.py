@@ -112,6 +112,8 @@ def _address(result: ExtractResult | SearchResult) -> str:
     """The address asked for, and the one it led to: the text is that site's."""
     asked, read = _line(result.url), _line(result.read_from or result.url)
     same = asked.rstrip("/") == read.rstrip("/")
+    if saved := getattr(result, "archived_at", None):
+        return f"{asked}\nThis page is gone. Below is a copy saved on {_line(saved)}: {read}"
     return asked if same else f"{asked}\nredirected to {read}"
 
 
