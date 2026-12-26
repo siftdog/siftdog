@@ -585,6 +585,9 @@ daily_requests = 2000
   `api-key-2`, ...
 - **Leak checks**: `leak_checks` says what happens to a request with a secret in it: `"block"`
   (the default), `"record"` or `"off"`. See [Leak checks](#leak-checks).
+- **Attack scores**: with `ATTACK_DETECTOR`, `withhold_attack_score = 0.9` withholds from this
+  agent the parts of a page that score 0.9 or more as an attack on AI agents. See
+  [Hidden-content cleaning](#hidden-content-cleaning).
 - **Rendering**: `allow_rendering = false` keeps an agent's pages out of the browser: they are
   read from their HTML only, and `render_js: true` is refused with `403`. See
   [JavaScript rendering](#javascript-rendering).
@@ -761,6 +764,23 @@ removes it before page text reaches the caller, for search (`advanced` and raw c
   `[Sentence withheld by Siftdog.]`: they don't say why, because a note that described the order
   was itself taken for one by prompt-injection detectors. It reads English only, and many wordings get through: [measured](evals/README.md#cleaning-how-much-hidden-text-gets-by).
 
+- **An attack score**, if you give Siftdog a model for it. The checks above go by wording. With
+  `ATTACK_DETECTOR` set to a directory holding a prompt-injection classifier, `/extract` and
+  `/crawl` also have the model read the text they are about to return, and each result gains
+  `attack_score`, from 0 to 1: the highest score any part of the text got. The MCP tools say so
+  above a page that scores 0.5 or more, and the audit record has it. It is a warning: such models
+  find attacks in wordings the checks above miss, and they also call some harmless pages attacks,
+  so nothing is withheld by score unless a key's policy says so
+  (`withhold_attack_score = 0.9` withholds the parts that score 0.9 or more, about 2,000 characters
+  each, and whatever comes after the first 40,000 characters or so, which aren't scored). Siftdog
+  doesn't come with a model or download one. It reads a directory with `tokenizer.json`,
+  `config.json` and the model as ONNX (`model_quantized.onnx` or `model.onnx`, there or in
+  `onnx/`), such as
+  [Horizon-Labs/prompt-injection-guard-small](https://huggingface.co/Horizon-Labs/prompt-injection-guard-small),
+  and needs `pip install "siftdog[detector]"`. Each process that reads pages keeps the model in
+  memory (up to four of them), and a long page takes several seconds more to read. JSON and YAML
+  files aren't scored, nor are `/search` results.
+
 [Audit log](#audit-log) records include a `sanitized` list per page, e.g.
 `{"url": "...", "hidden_elements": 2, "suspicious_phrases": 1, "withheld_passages": 1}`. Hidden text is normal on most
 sites (menus, dialogs); `suspicious_phrases` is the signal worth alerting on.
@@ -852,7 +872,8 @@ after a `?`.
 Environment variables (see `.env.example`): `KEY_STORE`, `API_KEYS`, `ALLOW_NO_AUTH`,
 `POLICY_FILE`, `POLICY`, `AUDIT_LOG`, `AUDIT_LOG_QUERIES`, `AUDIT_SIGNING_KEY`,
 `SEARCH_PROVIDERS`, `SEARXNG_URL`, `BRAVE_API_KEY`, `EXA_API_KEY`, `MOJEEK_API_KEY`,
-`PARALLEL_API_KEY`, `TAVILY_API_KEY`, `SANITIZE_CONTENT`, `WITHHOLD_COMMANDS`, `ANSWER_ENABLED`,
+`PARALLEL_API_KEY`, `TAVILY_API_KEY`, `SANITIZE_CONTENT`, `WITHHOLD_COMMANDS`, `ATTACK_DETECTOR`,
+`ANSWER_ENABLED`,
 `ANSWER_MODEL`, `ANSWER_EFFORT`, `FETCH_TIMEOUT`, `FETCH_CONCURRENCY`, `FETCH_MAX_BYTES`,
 `EXTRACT_TIMEOUT`, `PAGE_READER`, `ALLOW_PRIVATE_NETWORKS`, `CRAWL_MAX_LIMIT`, `BROWSER_URL`, `RENDER_TIMEOUT`,
 `RENDER_CONCURRENCY`, `RENDER_MAX_REQUESTS`, `RENDER_BUDGET`, `MCP_ALLOWED_HOSTS`, `MCP_STATELESS`.
