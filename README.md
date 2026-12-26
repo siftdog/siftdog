@@ -859,7 +859,7 @@ Environment variables (see `.env.example`): `KEY_STORE`, `API_KEYS`, `ALLOW_NO_A
 `SEARCH_PROVIDERS`, `SEARXNG_URL`, `BRAVE_API_KEY`, `EXA_API_KEY`, `MOJEEK_API_KEY`,
 `PARALLEL_API_KEY`, `TAVILY_API_KEY`, `SANITIZE_CONTENT`, `WITHHOLD_COMMANDS`, `ANSWER_ENABLED`,
 `ANSWER_MODEL`, `ANSWER_EFFORT`, `FETCH_TIMEOUT`, `FETCH_CONCURRENCY`, `FETCH_MAX_BYTES`,
-`ARCHIVE_FALLBACK`,
+`ARCHIVE_FALLBACK`, `ACCEPT_LANGUAGE`,
 `EXTRACT_TIMEOUT`, `PAGE_READER`, `ALLOW_PRIVATE_NETWORKS`, `CRAWL_MAX_LIMIT`, `BROWSER_URL`, `RENDER_TIMEOUT`,
 `RENDER_CONCURRENCY`, `RENDER_MAX_REQUESTS`, `RENDER_BUDGET`, `MCP_ALLOWED_HOSTS`, `MCP_STATELESS`.
 
@@ -870,6 +870,14 @@ tool says so above the text. It is off by default, because the copy is old and w
 longer be true, and because asking for it tells the Internet Archive which page was asked for. A
 key limited to some domains gets copies only if `archive.org` is among them. Pages that are
 refused or slow are never read from a copy.
+
+Pages are asked for under Siftdog's own name (`siftdog/<version>` in the `User-Agent`), with the
+headers a browser sends when it opens a page: some sites refuse any client without them.
+`ACCEPT_LANGUAGE` (`en-US,en;q=0.9`) is one of them, and can change which language a site answers
+in; set it to your readers' languages, or to nothing to send none. A site that answers with a bot
+check instead of the page ("Just a moment...") counts as having refused: the page fails with
+`refused by the site: it answered with a bot check, not the page`, and the check's own words are
+never returned as the page's.
 
 `FETCH_CONCURRENCY` (10) is how many pages one agent fetches at once, so an agent reading slow sites
 holds up itself rather than the others. All agents together fetch at most four times as many.

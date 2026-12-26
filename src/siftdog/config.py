@@ -61,6 +61,9 @@ class Settings(BaseSettings):
     page_reader: Literal["htmlsift", "trafilatura"] = "htmlsift"
     fetch_concurrency: int = 10  # pages one agent fetches at once; all agents, 4 times as many
     user_agent: str = f"siftdog/{__version__} (+https://siftdog.com/)"
+    # Sent with page fetches, as browsers send one: some sites refuse a client without it. It can
+    # change which language a site answers in. Empty sends none.
+    accept_language: str = "en-US,en;q=0.9"
     # Allow fetching private/loopback addresses. Keep off for any public deployment (SSRF).
     allow_private_networks: bool = False
 

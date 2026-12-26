@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from .answer import AnswerGenerator
 from .audit import AuditLog, note_fetch, note_sanitized
+from .botcheck import BOT_CHECK, is_bot_check
 from .extract import Document
 from .extractor import ExtractError, Extracts, InThread, Patience, Ranking
 from .fetch import Fetcher, FetchError
@@ -202,6 +203,10 @@ class SearchService:
         except ExtractError as e:
             log.info("reading failed for %s: %s", redact(page.url), e)
             note_fetch(page.url, outcome="error", error=str(e))
+            return None
+        if is_bot_check(page, doc.content):  # the result keeps its snippet
+            log.info("reading failed for %s: %s", redact(page.url), BOT_CHECK)
+            note_fetch(page.url, outcome="error", error=BOT_CHECK)
             return None
         doc.note_sanitized()
         return doc
