@@ -140,18 +140,44 @@ def extract(
         title, text, report.hidden_elements = read_pdf(page.data, shown_only=sanitize)
         page = Page(url=page.url, html=text, content_type="text/plain")
         doc = Document(url=page.url, title=title, content=text)
-        return _sanitized(doc, page, report, sanitize=sanitize, withhold=withhold, note=note)
+        return _sanitized(
+            doc,
+            page,
+            report,
+            sanitize=sanitize,
+            withhold=withhold,
+            note=note,
+            scores=scores,
+            withhold_score=withhold_score,
+        )
     html = page.html
     if sanitize and not is_plain(page.content_type):
         html, report.hidden_elements = strip_hidden_html(html)
     doc = _extract(
         page, html, fmt=fmt, advanced=advanced, sanitize=sanitize, gauge=gauge, reader=reader
     )
-    return _sanitized(doc, page, report, sanitize=sanitize, withhold=withhold, note=note)
+    return _sanitized(
+        doc,
+        page,
+        report,
+        sanitize=sanitize,
+        withhold=withhold,
+        note=note,
+        scores=scores,
+        withhold_score=withhold_score,
+    )
 
 
 def _sanitized(
-    doc: Document, page: Page, report: Report, *, sanitize: bool, withhold: bool, note: bool
+    doc: Document,
+    page: Page,
+    report: Report,
+    *,
+    sanitize: bool,
+    withhold: bool,
+    note: bool,
+    scores: Scores | None,
+    withhold_score: float | None,
 ) -> Document:
     if sanitize:
         doc.content, n_content = strip_invisible(doc.content)
