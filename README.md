@@ -621,7 +621,7 @@ URLs given to `/extract`, `/crawl` and `/map`.
   Anthropic, Hugging Face, npm, PyPI, SendGrid, DigitalOcean and Tavily keys, AWS key IDs (not the
   secret access key, which has no format to go by), private keys, JWTs and Siftdog's own keys. They
   are found as written, under up to three layers of percent-, base64-, base32- or hex-encoding,
-  broken up by line breaks, and split over the labels of a hostname. The request gets `403` (a URL
+  broken up by line breaks or invisible characters, and split over the labels of a hostname. The request gets `403` (a URL
   in `/extract`'s list goes to `failed_results`). Set `leak_checks = "record"` in the
   [policy](#per-key-policy) to let an agent through and only record it.
 - **Text over 16,384 characters is refused too**, as too long to check.
@@ -673,7 +673,8 @@ is on by default and writes to stdout; set `AUDIT_LOG` to a file path to write t
   text began. `/map` returns no page text, so its `results` are
   plain URLs.
 - `fetches` lists every page the server requested for the call, with `final_url` after
-  redirects and `outcome` `ok`, `blocked` or `error`.
+  redirects and `outcome` `ok`, `blocked` or `error`. `redirects` lists the addresses it was sent on
+  to, in order. When `outcome` isn't `ok`, the last of them is where the fetch failed or was refused.
 - `failed` lists the URLs `/extract` couldn't return, with the reason, and the page a `/crawl` or
   `/map` starts from when it couldn't be read.
 - `rendered` lists the pages run in the [browser](#javascript-rendering), each with what it

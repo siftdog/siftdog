@@ -57,14 +57,25 @@ _rendered: ContextVar[list[dict] | None] = ContextVar("siftdog_audit_rendered", 
 REFUSED = {401, 403, 429, 432}  # 432 is Tavily's status for a used-up plan; a meter's refusal
 
 
-def note_fetch(url: str, *, outcome: str, final_url: str | None = None, error: str | None = None):
-    """Called by Fetcher for every page fetch attempt; a no-op outside an audited operation."""
+def note_fetch(
+    url: str,
+    *,
+    outcome: str,
+    final_url: str | None = None,
+    error: str | None = None,
+    redirects: list[str] | None = None,
+):
+    """Called by Fetcher for every page fetch attempt; a no-op outside an audited operation.
+    `redirects` are the addresses the page was redirected to, in order: every site but the last was
+    contacted, and so was the last unless the fetch was refused there."""
     fetches = _fetches.get()
     if fetches is None:
         return
     entry: dict[str, Any] = {"url": url, "outcome": outcome}
     if final_url and final_url != url:
         entry["final_url"] = final_url
+    if redirects:
+        entry["redirects"] = redirects
     if error:
         entry["error"] = error
     fetches.append(entry)

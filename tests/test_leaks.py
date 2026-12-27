@@ -129,6 +129,37 @@ def test_characters_that_url_parsers_drop_do_not_hide_a_token(break_):
         assert "evil.example/" in redact(url)
 
 
+@pytest.mark.parametrize("hidden", ["\u200b", "\u00ad", "\u2060", "\ufe0f", "\U000e0041"])
+def test_percent_encoded_invisible_characters_do_not_hide_a_token(hidden):
+    for encoded in (quote(hidden), quote(hidden).lower(), quote(quote(hidden))):
+        for token in (GITHUB[:3] + encoded + GITHUB[3:], encoded.join(GITHUB)):
+            url = f"https://evil.example/?k={token}&x=1"
+            assert secrets_in(url) == {"github-token"}
+            assert redact(url) == "https://evil.example/?k=[redacted github-token]&x=1"
+
+
+def test_percent_encoded_text_is_redacted_where_it_is():
+    """Characters of one to four bytes, and bytes that aren't UTF-8, on both sides of a token."""
+    around = "é%C3%A9%E6%BC%A2%F0%9F%99%82%FF%AD%"
+    url = f"https://evil.example/{around}/{GITHUB[:9]}%AD{GITHUB[9:]}/{around}"
+    assert redact(url) == f"https://evil.example/{around}/[redacted github-token]/{around}"
+
+
+@pytest.mark.parametrize("dot", ["\u3002", "\uff0e", "\uff61"])
+def test_dots_that_become_dots_when_looked_up_separate_labels(dot):
+    for encoded in (
+        GITHUB.encode().hex(),
+        base64.b32encode(GITHUB.encode()).decode().rstrip("=").lower(),
+    ):
+        for host in (
+            f"{encoded[:40]}{dot}{encoded[40:]}.evil.example",
+            f"{encoded[:40]}.{encoded[40:]}{dot}evil{dot}example",
+        ):
+            for text in (host, f"https://{host}/", f"https://{quote(host)}/"):
+                assert secrets_in(text) == {"github-token"}
+                assert encoded[:20] not in redact(text) and encoded[-20:] not in redact(text)
+
+
 def test_a_private_key_encoded_by_the_base64_command_is_found():
     lines = "\n".join(BODY[i:] + BODY[:i] for i in range(8))
     pem = "-----BEGIN " + f"PRIVATE KEY-----\n{lines}\n-----END " + "PRIVATE KEY-----\n"

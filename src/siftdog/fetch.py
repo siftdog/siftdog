@@ -397,24 +397,27 @@ class Fetcher:
         like the address checks, so a redirect can't lead outside the allowed domains. `agent`
         is the caller's name: its fetches wait for each other first (FETCH_CONCURRENCY at once),
         so an agent reading slow sites doesn't take every slot from the others."""
+        redirects: list[str] = []
         async with self._slots_of(agent), self._slots:
             try:
-                page = await self._fetch_by_deadline(url, allow)
+                page = await self._fetch_by_deadline(url, allow, redirects)
             except FetchError as e:
                 outcome = "blocked" if str(e) == BLOCKED else "error"
-                note_fetch(url, outcome=outcome, error=str(e))
+                note_fetch(url, outcome=outcome, error=str(e), redirects=redirects)
                 raise
-            note_fetch(url, outcome="ok", final_url=page.url)
+            note_fetch(url, outcome="ok", final_url=page.url, redirects=redirects)
             return page
 
-    async def _fetch_by_deadline(self, url: str, allow: Callable[[str], bool] | None) -> Page:
+    async def _fetch_by_deadline(
+        self, url: str, allow: Callable[[str], bool] | None, redirects: list[str]
+    ) -> Page:
         """FETCH_TIMEOUT bounds the whole fetch, redirects and body included. httpx's timeout
         applies to each network operation, so a server sending a byte every few seconds would
         otherwise hold one of its agent's fetch slots for as long as it liked."""
         timeout = self._settings.fetch_timeout
         try:
             async with asyncio.timeout(timeout):
-                return await self._fetch(url, allow)
+                return await self._fetch(url, allow, redirects)
         except TimeoutError:
             raise FetchError(f"timed out after {timeout:g}s") from None
 
@@ -465,13 +468,23 @@ class Fetcher:
         except TimeoutError:
             raise FetchError(f"timed out after {timeout:g}s") from None
 
-    async def _fetch(self, url: str, allow: Callable[[str], bool] | None = None) -> Page:
+    async def _fetch(
+        self,
+        url: str,
+        allow: Callable[[str], bool] | None = None,
+        redirects: list[str] | None = None,
+    ) -> Page:
         set_cookies: list[SetCookie] = []
         headers = {"Accept": ACCEPT_PAGE, **NAVIGATION_HEADERS}
         if language := self._settings.accept_language.strip():
             headers["Accept-Language"] = language
         page = await self._follow(
-            url, allow, self._read_page, headers=headers, set_cookies=set_cookies
+            url,
+            allow,
+            self._read_page,
+            headers=headers,
+            set_cookies=set_cookies,
+            redirects=redirects,
         )
         page.set_cookies = cookies_for(page.url, set_cookies)
         return page
@@ -485,10 +498,11 @@ class Fetcher:
         public_only: bool = False,
         visit: Callable[[str], None] | None = None,
         set_cookies: list[SetCookie] | None = None,
+        redirects: list[str] | None = None,
     ) -> T:
         """GET `url`, following redirects by hand so each hop is checked, and `read` the final
         response while it is open. `set_cookies` is filled with the Set-Cookie headers of every
-        hop."""
+        hop, and `redirects` with each address it is sent on to, before that is checked."""
         client = self._public_client if public_only else self._client
         headers = headers or {}
         cookies = httpx.Cookies()  # for this fetch only: some sites set one and redirect
@@ -534,6 +548,8 @@ class Fetcher:
                             url = target
                         except ValueError as e:  # e.g. an unclosed IPv6 bracket: http://[x
                             raise FetchError(f"invalid redirect location: {e}") from e
+                        if redirects is not None:
+                            redirects.append(url)
                         # Recorded, never refused: the site wrote this URL, not the agent.
                         found = await scan_all(url)
                         note_leaks([k.describe("redirect", "recorded") for k in found if k.secret])

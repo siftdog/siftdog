@@ -116,6 +116,37 @@ def test_extract_records_blocked_urls_and_redirects(audited_client, tmp_path):
     )
 
 
+def test_every_address_on_the_way_is_recorded(audited_client, tmp_path):
+    ways = {
+        "/far": "https://between.example/1",
+        "/1": "https://between.example/2",
+        "/2": "https://docs.example.com/install",
+        "/out": "https://between.example/3",
+        "/3": f"https://other.org/?k={'ghp_' + 'aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5'}",
+        "/broken": "https://between.example/4",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if to := ways.get(request.url.path):
+            return httpx.Response(302, headers={"location": to})
+        if request.url.path == "/4":
+            return httpx.Response(500)
+        return mock_transport().handle_request(request)
+
+    policy = '[default]\nblocked_domains = ["other.org"]\n'
+    urls = [f"https://docs.example.com/{page}" for page in ("far", "out", "broken", "install")]
+    with audited_client(transport=httpx.MockTransport(handler), policy=policy) as api:
+        api.post("/extract", json={"urls": urls}, headers=AUTH)
+    (rec,) = records(tmp_path / "audit.jsonl")
+    far, out, broken, install = (next(f for f in rec["fetches"] if f["url"] == url) for url in urls)
+    assert far["outcome"] == "ok" and far["final_url"] == ways["/2"]
+    assert far["redirects"] == [ways["/far"], ways["/1"], ways["/2"]]
+    assert out["outcome"] == "blocked"
+    assert out["redirects"] == [ways["/out"], "https://other.org/?k=[redacted github-token]"]
+    assert broken["outcome"] == "error" and broken["redirects"] == [ways["/broken"]]
+    assert "redirects" not in install
+
+
 def test_crawl_and_map_record_start_url_limit_and_results(audited_client, tmp_path):
     with audited_client() as api:
         api.post("/crawl", json={"url": "https://docs.example.com/", "limit": 2}, headers=AUTH)
