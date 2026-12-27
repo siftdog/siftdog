@@ -5,7 +5,9 @@ different check: a small text classifier trained on prompt injections reads the 
 about to return, and the highest score it gives any part of it goes with the result
 (`attack_score`, 0 to 1) and in the audit record. A caller can use it to warn, or to treat a page
 with more suspicion. A key whose policy sets `withhold_attack_score` has the parts at or over that
-score replaced by the note that withheld passages get.
+score replaced by the note that withheld passages get, in what /search returns of a page too. For
+such a key a page that can't be scored fails (`Unchecked`): because ATTACK_DETECTOR isn't set, or
+its model didn't load.
 
 It is a warning, not a verdict: such a model finds attacks the wording checks miss, and it calls
 some harmless pages attacks, those full of login and payment forms most of all. It was tried with
@@ -45,6 +47,17 @@ _NOTES = re.compile("|".join(map(re.escape, (WITHHELD, WITHHELD_REQUEST, REST_WI
 
 class DetectorError(Exception):
     """ATTACK_DETECTOR can't be used. The message says why."""
+
+
+class Unchecked(Exception):
+    """A page for a key that withholds by score, and no model to score it with: its text isn't
+    handed on unchecked. The message is shown to the caller."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "not checked for attacks, as this key's rules require (withhold_attack_score): "
+            "the server's attack detector isn't working"
+        )
 
 
 class Scores(Protocol):

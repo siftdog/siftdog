@@ -502,7 +502,8 @@ Besides web pages, Siftdog reads plain text, XML, JSON, Markdown and YAML files.
 Markdown and YAML come back as they are written, without a title or links. PDFs come back as
 their text, page after page, up to `FETCH_MAX_BYTES` (5 MB) a file: text drawn where a reader
 can't see it (in white, under a point high, or with nothing) is left out with `SANITIZE_CONTENT`,
-and the text gets the same checks a page's does. A PDF of scanned pages has text only if the
+and the text gets the same checks a page's does. White text over a dark shape, such as a title on
+a coloured band, is kept. A PDF of scanned pages has text only if the
 scanner put it there; Siftdog doesn't read text out of pictures. Other types, such as images, are
 refused.
 
@@ -591,7 +592,8 @@ daily_requests = 2000
 - **Leak checks**: `leak_checks` says what happens to a request with a secret in it: `"block"`
   (the default), `"record"` or `"off"`. See [Leak checks](#leak-checks).
 - **Attack scores**: with `ATTACK_DETECTOR`, `withhold_attack_score = 0.9` withholds from this
-  agent the parts of a page that score 0.9 or more as an attack on AI agents. See
+  agent the parts of a page that score 0.9 or more as an attack on AI agents. Without a working
+  `ATTACK_DETECTOR`, the agent's pages fail instead of being returned unchecked. See
   [Hidden-content cleaning](#hidden-content-cleaning).
 - **Rendering**: `allow_rendering = false` keeps an agent's pages out of the browser: they are
   read from their HTML only, and `render_js: true` is refused with `403`. See
@@ -784,7 +786,11 @@ removes it before page text reaches the caller, for search (`advanced` and raw c
   [Horizon-Labs/prompt-injection-guard-small](https://huggingface.co/Horizon-Labs/prompt-injection-guard-small),
   and needs `pip install "siftdog[detector]"`. Each process that reads pages keeps the model in
   memory (up to four of them), and a long page takes several seconds more to read. JSON and YAML
-  files aren't scored, nor are `/search` results.
+  files aren't scored. Nor is the page text `/search` returns, except for a key that withholds by
+  score: there it is scored and withheld like any page's, without `attack_score` in the result;
+  the snippets search engines give are never scored. A key that withholds by score is never
+  handed a page nobody scored: if `ATTACK_DETECTOR` isn't set or its model can't be loaded, its
+  pages fail with `not checked for attacks`, and its searches keep their snippets only.
 
 [Audit log](#audit-log) records include a `sanitized` list per page, e.g.
 `{"url": "...", "hidden_elements": 2, "suspicious_phrases": 1, "withheld_passages": 1}`. Hidden text is normal on most

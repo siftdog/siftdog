@@ -34,7 +34,7 @@ from typing import IO, Any, Protocol
 from weakref import WeakValueDictionary
 
 from . import mainlines
-from .detector import DetectorError, load
+from .detector import DetectorError, Unchecked, load
 from .extract import Document, extract
 from .fetch import FetchError, Page
 from .pdf import PdfError
@@ -146,9 +146,9 @@ class InThread:
                 withhold=withhold,
                 gauge=gauge,
                 scores=load(self._detector) if attacks and self._detector else None,
-                withhold_score=withhold_score,
+                withhold_score=withhold_score if attacks else None,
             )
-        except PdfError as e:
+        except (PdfError, Unchecked) as e:
             raise ExtractError(str(e)) from None
 
 
@@ -246,7 +246,10 @@ class _Worker:
             raise ExtractError(CANT_START)
         if problem := started.get("problem"):
             if str(problem).startswith("ATTACK_DETECTOR"):
-                log.warning("pages get no attack score: %s", problem)
+                log.warning(
+                    "pages get no attack score, and fail for keys that withhold by score: %s",
+                    problem,
+                )
             else:
                 log.warning("htmlsift can't be used, so trafilatura reads pages alone: %s", problem)
         self.ready = True
@@ -491,7 +494,7 @@ def main() -> None:
     if len(sys.argv) > 2 and sys.argv[2]:
         try:
             scores = load(sys.argv[2])
-        except DetectorError as e:  # pages are read all the same, without a score
+        except DetectorError as e:  # pages are read without a score, where no key needs one
             ready["problem"] = f"ATTACK_DETECTOR: {e}"[:500]
     # What the detector's model takes isn't a page's doing: a worker isn't retired for it.
     model = _memory() - before
@@ -512,9 +515,10 @@ def main() -> None:
                 content_type=job["content_type"],
                 data=base64.b64decode(job["data"]),
             )
-            names = ("fmt", "advanced", "sanitize", "withhold", "gauge", "withhold_score")
+            names = ("fmt", "advanced", "sanitize", "withhold", "gauge")
             options = {name: job[name] for name in names}
             options["scores"] = scores if job["attacks"] else None
+            options["withhold_score"] = job["withhold_score"] if job["attacks"] else None
             ranking = Ranking(**job["ranking"]) if job["ranking"] else None
             answer = {
                 "document": asdict(_read(page, ranking, reader=reader, **options)),
@@ -522,7 +526,7 @@ def main() -> None:
             }
         except MemoryError:
             failed = "the page takes too much memory to read"
-        except PdfError as e:
+        except (PdfError, Unchecked) as e:
             failed = str(e)
         except Exception as e:
             failed = f"the page couldn't be read ({type(e).__name__})"

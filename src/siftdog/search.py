@@ -199,6 +199,10 @@ class SearchService:
                 agent=policy.name,
                 ranking=ranking,
                 patience=patience,
+                # Scoring takes seconds a page: here only for a key that withholds by score, which
+                # mustn't be handed a page's text unchecked.
+                attacks=policy.withhold_attack_score is not None,
+                withhold_score=policy.withhold_attack_score,
             )
         except ExtractError as e:
             log.info("reading failed for %s: %s", redact(page.url), e)

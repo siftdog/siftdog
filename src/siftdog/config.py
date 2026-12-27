@@ -100,7 +100,8 @@ class Settings(BaseSettings):
     archive_fallback: bool = False
 
     # A directory with a prompt-injection classifier, to give each page /extract and /crawl
-    # return an attack score (see detector.py). Empty: no scores. Only while sanitize_content is on.
+    # return an attack score (see detector.py). Empty: no scores, and pages fail for a key whose
+    # policy withholds by score. Only while sanitize_content is on.
     attack_detector: str = ""
 
     # Extra Host headers the MCP endpoint (/mcp) accepts besides localhost, e.g.
