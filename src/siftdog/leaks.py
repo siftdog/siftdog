@@ -32,7 +32,6 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import unquote
 
 import anyio
 
@@ -76,8 +75,11 @@ _SAME_CHARACTER = re.compile(r"(.)\1{3,}", re.S)
 
 # URL parsers drop line breaks and tabs, `base64` puts them in, and nobody sees the others.
 _SKIPPED = re.compile(rf"[\t\n\r]|{INVISIBLE.pattern}")
-_HOSTNAME = re.compile(r"(?:[A-Za-z0-9_-]{1,63}\.){3,}[A-Za-z0-9_-]{1,63}")
-_PERCENT = re.compile(r"%[0-9A-Fa-f]{2}|.", re.S)
+# What separates the labels of a hostname: a name is looked up with "." for the other three (IDNA).
+_DOTS = ".\u3002\uff0e\uff61"
+_DOT = re.compile(f"[{_DOTS}]")
+_HOSTNAME = re.compile(rf"(?:[A-Za-z0-9_-]{{1,63}}[{_DOTS}]){{3,}}[A-Za-z0-9_-]{{1,63}}")
+_PERCENT_RUN = re.compile(r"(?:%[0-9A-Fa-f]{2})+")
 _PRINTABLE = re.compile(rb"[\t\n\r -~]{20,}")  # no secret, encoded or not, is shorter
 _BASE64_RUN = re.compile(r"[A-Za-z0-9+/_-]{20,}")
 _BASE32_RUN = re.compile(r"[A-Za-z2-7]{24,}")
@@ -225,9 +227,9 @@ def _joined(text: str) -> Iterator[_Reading]:
     if "+" in text:
         yield text.replace("+", " "), lambda start, end: (start, end)
     for m in _HOSTNAME.finditer(text):
-        labels = m.group().split(".")[:-2]
+        labels = _DOT.split(m.group())[:-2]
         length = sum(map(len, labels)) + len(labels) - 1
-        kept = [i for i in range(m.start(), m.start() + length) if text[i] != "."]
+        kept = [i for i in range(m.start(), m.start() + length) if text[i] not in _DOTS]
         yield "".join(labels), _places(kept)
 
 
@@ -238,7 +240,7 @@ def _places(kept: list[int]) -> Callable[[int, int], tuple[int, int]]:
 def _decoded(text: str) -> Iterator[_Reading]:
     """`text` with one layer of encoding removed, each way it could be."""
     if "%" in text:
-        yield unquote(text, "latin-1"), lambda start, end: _percent_span(text, start, end)
+        yield _percent_decoded(text)
     for m in _BASE64_RUN.finditer(text):
         run = m.group().translate(_URLSAFE)
         # Four offsets, so what's in front ("/" is a base64 character too) doesn't hide it.
@@ -268,10 +270,24 @@ def _readable(raw: bytes, start: int, end: int, bits: int) -> Iterator[_Reading]
         )
 
 
-def _percent_span(text: str, start: int, end: int) -> tuple[int, int]:
-    """Where characters start to end of unquote(text) are in `text`."""
-    at = [m.start() for m in _PERCENT.finditer(text)]
-    return at[start], at[end] if end < len(at) else len(text)
+def _percent_decoded(text: str) -> _Reading:
+    """`text` with its %XX read as UTF-8, so that an invisible character written that way is one
+    here too. Bytes that aren't UTF-8 are read as Latin-1: %AD alone is a soft hyphen there."""
+    characters: list[str] = []
+    places: list[int] = []  # where each character starts in `text`
+    position = 0
+    for m in _PERCENT_RUN.finditer(text):
+        characters += text[position : m.start()]
+        places += range(position, m.start())
+        at = m.start()
+        for c in bytes.fromhex(m.group().replace("%", "")).decode("utf-8", "surrogateescape"):
+            places.append(at)
+            at += 3 * len(c.encode("utf-8", "surrogateescape"))
+            characters.append(chr(ord(c) - 0xDC00) if "\udc80" <= c <= "\udcff" else c)
+        position = m.end()
+    characters += text[position:]
+    places += range(position, len(text) + 1)
+    return "".join(characters), lambda start, end: (places[start], places[end])
 
 
 def _base64(run: str) -> bytes:
