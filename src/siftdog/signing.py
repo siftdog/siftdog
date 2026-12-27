@@ -11,7 +11,8 @@ edited, removed, added or reordered. Each record gains:
 
 Records are signed in a canonical form (sorted keys, no spaces, ASCII), so a log shipper may
 reorder or reformat the JSON. A run begins with an `audit.started` event, which names the last
-record of the runs before it: that's how cutting the end off an earlier run is noticed. The
+record of the runs before it: that's how cutting the end off an earlier run is noticed, and runs
+put in another order. It names the log too, since several can be signed with one key. The
 last records of the latest runs are kept in `<AUDIT_SIGNING_KEY>.heads.json` for the same check.
 
 Whoever can read the signing key can write a new log that verifies. The signatures are for
@@ -28,7 +29,7 @@ import os
 import re
 import secrets
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,7 @@ except ImportError:  # Windows: processes sharing a signing key aren't kept apar
 log = logging.getLogger(__name__)
 
 STARTED = "audit.started"
+BEGUN = ".started"  # ends the event of the record a request gets when it starts
 _PREFIX = "ed25519:"
 
 # `docker compose logs | siftdog audit verify` reads the log of a running server a moment before
@@ -281,6 +283,8 @@ class Report:
     first_time: str = ""
     last_time: str = ""
     runs: int = 0
+    logs: list[str] = field(default_factory=list)  # where its runs wrote, as they say themselves
+    unfinished: int = 0  # requests with a record of their start and none of their end
     end_checked: bool = False  # the end of every run was compared with a later record or head
     problems: list[str] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)  # a log that begins later, or lacks a run
@@ -292,15 +296,18 @@ def verify(
     public_keys: list[Ed25519PublicKey],
     heads: dict[str, dict[str, Any]] | None = None,
     now: float | None = None,
+    names: Collection[str] = (),
 ) -> Report:
     """Check a log's signatures and chains. `heads` is `Heads.read()`, taken before the log was
-    read; without it, records cut off the end of the latest run can't be noticed."""
+    read; without it, records cut off the end of the latest run can't be noticed. `names` are the
+    logs whose runs belong here; without any, all must be from the log the first run names."""
     now = time.time() if now is None else now
     report = Report()
     hashes: dict[tuple[str, int], str | None] = {}  # None: the record was there but didn't verify
     last: dict[str, int] = {}
     ends: list[tuple[str, str, int, str]] = []  # (who says so, chain, seq, hash)
-    logs: set[str] = set()
+    early: list[tuple[int, str, str, int]] = []  # (line, run, a run it names, seq): not seen yet
+    begun: set[str] = set()  # the IDs of requests under way
     unreadable: list[int] = []  # lines since the last record
 
     for n, line in enumerate(lines, 1):
@@ -357,13 +364,33 @@ def verify(
         report.first_time = report.first_time or record.get("time", "")
         report.last_time = record.get("time", "")
         if record.get("event") == STARTED:
-            logs.add(record["log"])
+            written_to = record["log"]
+            if written_to not in report.logs:
+                report.logs.append(written_to)
+            if written_to not in (names or report.logs[:1]):
+                report.problems.append(
+                    f"line {n}: run {chain} is from another log, {written_to}, not "
+                    f"{' or '.join(names or report.logs[:1])}"
+                )
             for p in record["previous"]:
                 ends.append((f"the run started on line {n}", p["chain"], p["seq"], p["hash"]))
+                if (p["chain"], p["seq"]) not in hashes:
+                    early.append((n, chain, p["chain"], p["seq"]))
+        elif str(record.get("event")).endswith(BEGUN):
+            begun.add(str(record.get("id")))
+        else:
+            begun.discard(str(record.get("id")))
 
     report.problems += map(_UNREADABLE.format, unreadable)
+    for n, chain, before, seq in early:
+        if (before, seq) in hashes:
+            report.problems.append(
+                f"line {n}: run {chain} is out of order: it began after record {seq} of run "
+                f"{before}, which comes later here"
+            )
+    report.unfinished = len(begun)
     for chain, head in (heads or {}).items():
-        if chain not in last and head.get("log") not in logs:
+        if chain not in last and head.get("log") not in report.logs:
             continue
         settled = _settled(head, now - SETTLE_SECONDS)
         if last.get(chain, 0) < head["seq"] and last.get(chain, 0) >= settled["seq"]:

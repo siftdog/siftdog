@@ -3,8 +3,10 @@ name, never the key), what they asked for, every URL the server fetched on their
 for each page rendered in the browser, a summary of the files it loaded), what came back (each
 returned page's URL with a SHA-256 of the exact text handed back), and whether the request was
 refused. Secrets found in a request are named by kind and hash, and
-replaced in the record (see leaks.py). Also a `keys.loaded` line when the server starts, listing its
-keys (names, sources, IDs and expiry, never keys), and `keys.changed` when KEY_STORE changes.
+replaced in the record (see leaks.py). Before it does any of that, a line like `extract.started`
+says what was asked for, so a server that is killed partway leaves that much. Also a `keys.loaded`
+line when the server starts, listing its keys (names, sources, IDs and expiry, never keys), and
+`keys.changed` when KEY_STORE changes.
 
 On by default, to stdout. AUDIT_LOG chooses the destination: "-" (stdout), "stderr", or a file
 path (appended; safe with logrotate, since the file is reopened for every record), so a log
@@ -24,6 +26,7 @@ import hashlib
 import json
 import logging
 import os
+import secrets
 import stat
 import sys
 import threading
@@ -40,7 +43,7 @@ import anyio
 from . import __version__
 from .config import AUDIT_OFF
 from .leaks import redact_record
-from .signing import Signer, lock_file
+from .signing import BEGUN, Signer, lock_file
 
 log = logging.getLogger(__name__)
 
@@ -262,10 +265,13 @@ async def audited(
     audit: AuditLog | None, event: str, key: str, **fields: Any
 ) -> AsyncIterator[dict[str, Any]]:
     """Collect one operation's audit record. The body adds result fields to the yielded dict;
-    exceptions carrying a `status` (OperationError) are recorded as refused or error."""
+    exceptions carrying a `status` (OperationError) are recorded as refused or error. The request
+    is recorded when it starts too, with the same `id`: the other record comes at the end, and a
+    server killed before that would leave no sign of the sites it contacted."""
     if audit is not None and not audit.include_queries:
         fields.pop("query", None)
-    record: dict[str, Any] = {"time": _now(), "event": event, "key": key, **fields}
+    asked = {"id": secrets.token_hex(8), "key": key, **fields}
+    record: dict[str, Any] = {"time": _now(), "event": event, **asked}
     fetches: list[dict] = []
     sanitized: list[dict] = []
     leaks: list[dict] = []
@@ -276,6 +282,9 @@ async def audited(
     rendered_token = _rendered.set(rendered)
     start = time.perf_counter()
     try:
+        if audit is not None:
+            begun = {"time": record["time"], "event": f"{event}{BEGUN}", **asked}
+            await anyio.to_thread.run_sync(audit.record, begun)
         yield record
         record.update(outcome="ok", status=200)
     except Exception as e:

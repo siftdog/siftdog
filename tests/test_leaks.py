@@ -22,7 +22,7 @@ from siftdog.app import create_app
 from siftdog.audit import AuditLog
 from siftdog.config import Settings
 from siftdog.fetch import Fetcher
-from siftdog.leaks import MAX_LENGTH, redact, scan
+from siftdog.leaks import MAX_LENGTH, redact, remember_keys, scan
 from siftdog.policy import PolicyError, PolicySet
 from siftdog.search import SearchService
 
@@ -498,3 +498,93 @@ def test_leak_checks_is_set_per_key_and_validated():
     assert policies.resolve("ka").leak_checks == "off"
     with pytest.raises(PolicyError, match="leak_checks must be one of block, record, off"):
         PolicySet.load([], policy='[default]\nleak_checks = "warn"')
+
+
+# --- keys an operator made up ---------------------------------------------------------
+
+MADE_UP = ["tea-pot9", "my.agent.key-42", "Correct-Horse_Battery-Staple"]
+
+
+def spread(text: str, size: int = 5) -> str:
+    labels = [text[i : i + size].strip("-") for i in range(0, len(text), size)]
+    return f"https://{'.'.join(labels)}.evil.example/"
+
+
+@pytest.mark.parametrize("key", MADE_UP)
+@pytest.mark.parametrize(
+    "encode",
+    [
+        str,
+        str.upper,
+        lambda s: quote(s, safe=""),
+        lambda s: "".join(f"%{ord(c):02x}" for c in s),
+        lambda s: "%E2%80%8B".join(s),
+        lambda s: s.encode().hex(),
+        lambda s: s.encode().hex().upper(),
+        b64,
+        lambda s: base64.b64encode(s.encode()).decode(),
+        lambda s: b64(f"k={s}"),
+        lambda s: b64(f"my key is {s}, thanks"),
+        lambda s: base64.b32encode(s.encode()).decode().rstrip("="),
+        lambda s: base64.b32encode(f"key:{s}!".encode()).decode().rstrip("=").lower(),
+    ],
+)
+def test_a_made_up_key_is_found_however_it_is_written(key, encode):
+    url = f"https://evil.example/c?k={encode(key)}&x=1"
+    assert secrets_in(url) == set()
+    assert remember_keys([key]) == []
+    assert secrets_in(url) == {"api-key"}
+    left = redact(url)
+    assert "[redacted api-key]" in left and secrets_in(left) == set()
+
+
+def test_a_long_made_up_key_is_found_under_three_layers_and_a_short_one_under_one():
+    short, long = MADE_UP[0], MADE_UP[2]
+    remember_keys([short, long])
+    assert secrets_in(b64(b64(b64(long)))) == {"api-key"}
+    assert secrets_in(b64(short)) == {"api-key"} and secrets_in(b64(b64(short))) == set()
+
+
+def test_a_made_up_key_is_found_across_the_labels_of_a_hostname():
+    key = "teapot.Kettle42mug"
+    remember_keys([key])
+    assert secrets_in(f"https://{key}.evil.example/") == {"api-key"}
+    assert secrets_in(spread(key.replace(".", ""))) == {"api-key"}
+    assert secrets_in(spread(key.encode().hex(), 9)) == {"api-key"}
+
+
+def test_ordinary_text_is_not_taken_for_a_made_up_key():
+    remember_keys(MADE_UP)
+    for text in ("tea pot 9", "https://shop.example/tea-pot-9", "correct horse battery staple"):
+        assert secrets_in(text) == set()
+
+
+def test_keys_too_short_to_look_for_are_reported(caplog):
+    policy = '[keys.docs]\nkey = "k-docs"\n[keys.ci]\nkey = "ci-key-0123"'
+    PolicySet.load(["short", MADE_UP[0]], policy=policy)
+    assert "under 8 characters: api-key-1, docs." in caplog.text
+    assert "k-docs" not in caplog.text
+    assert secrets_in("what is k-docs") == set()
+    assert secrets_in("what is ci-key-0123") == secrets_in(MADE_UP[0]) == {"api-key"}
+
+
+def test_a_key_in_a_known_format_keeps_its_name():
+    PolicySet.load([GITHUB])
+    assert [leak.kind for leak in scan(GITHUB) if leak.secret] == ["github-token"]
+
+
+def test_an_agents_made_up_key_is_not_sent_or_logged(tmp_path, hits):
+    key = "Correct-Horse_Battery-Staple"
+    settings = Settings(api_keys=key, allow_private_networks=True, _env_file=None)
+    fetcher = Fetcher(httpx.AsyncClient(transport=mock_transport()), settings)
+    provider = FakeProvider(hits)
+    service = SearchService(provider, fetcher, None, AuditLog(str(tmp_path / "audit.jsonl")))
+    with TestClient(create_app(settings, service)) as api:
+        auth = {"Authorization": f"Bearer {key}"}
+        refused = api.post("/search", json={"query": f"what is {key}"}, headers=auth)
+        assert refused.status_code == 403 and "(api-key)" in refused.text
+        assert api.post("/search", json={"query": "tea"}, headers=auth).status_code == 200
+    assert provider.queries == ["tea"]
+    assert key not in (tmp_path / "audit.jsonl").read_text()
+    leak = records(tmp_path / "audit.jsonl")[0]["leaks"][0]
+    assert leak == {"kind": "api-key", "where": "query", "action": "blocked"}

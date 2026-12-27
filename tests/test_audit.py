@@ -5,7 +5,7 @@ import json
 
 import httpx
 import pytest
-from conftest import FakeProvider, mock_transport, records
+from conftest import PAGES, FakeProvider, mock_transport, records
 from fastapi.testclient import TestClient
 from mcp.client import Client
 
@@ -23,6 +23,9 @@ key = "k-docs"
 allowed_domains = ["docs.example.com"]
 endpoints = ["search", "extract", "crawl", "map"]
 """
+
+
+TOKEN = "ghp_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5"  # made up
 
 
 @pytest.fixture
@@ -145,6 +148,33 @@ def test_every_address_on_the_way_is_recorded(audited_client, tmp_path):
     assert out["redirects"] == [ways["/out"], "https://other.org/?k=[redacted github-token]"]
     assert broken["outcome"] == "error" and broken["redirects"] == [ways["/broken"]]
     assert "redirects" not in install
+
+
+def test_a_request_is_recorded_before_anything_is_contacted(audited_client, tmp_path):
+    seen = []  # the log as it was when the site was asked: all that's left if the server is killed
+
+    def site(request: httpx.Request) -> httpx.Response:
+        seen.append(records(tmp_path / "audit.jsonl", begun=True))
+        return httpx.Response(200, html=PAGES["https://docs.example.com/usage"])
+
+    with audited_client(transport=httpx.MockTransport(site)) as api:
+        body = {"urls": ["https://docs.example.com/usage", f"https://docs.example.com/?k={TOKEN}"]}
+        assert api.post("/extract", json=body, headers=AUTH).status_code == 200
+    ((begun,),) = seen
+    assert begun["event"] == "extract.started" and begun["key"] == "docs"
+    assert begun["urls"][0] == "https://docs.example.com/usage"
+    assert begun["urls"][1].endswith("[redacted github-token]") and "outcome" not in begun
+    _, done = records(tmp_path / "audit.jsonl", begun=True)
+    assert (
+        done["event"] == "extract" and done["id"] == begun["id"] and done["time"] == begun["time"]
+    )
+
+
+def test_queries_left_out_are_left_out_at_the_start_too(audited_client, tmp_path):
+    with audited_client(include_queries=False) as api:
+        api.post("/search", json={"query": "private question"}, headers=AUTH)
+    begun, _ = records(tmp_path / "audit.jsonl", begun=True)
+    assert begun["event"] == "search.started" and "query" not in begun
 
 
 def test_crawl_and_map_record_start_url_limit_and_results(audited_client, tmp_path):

@@ -49,6 +49,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from .keys import KeyStoreError, StoredKey, iso, looks_made_up, parse_store, read_bytes
+from .leaks import MIN_KEY_LENGTH, remember_keys
 
 if TYPE_CHECKING:
     from .config import Settings
@@ -454,6 +455,7 @@ class PolicySet:
             for i, k in enumerate(api_keys, 1)
         ]
         rules: dict[str, Policy] = {}
+        written = {f"api-key-{i}": k for i, k in enumerate(api_keys, 1)}  # keys we can read
         for name, section in (raw.get("keys") or {}).items():
             if not isinstance(section, dict):
                 raise PolicyError(f"[keys.{name}] must be a table")
@@ -465,6 +467,7 @@ class PolicySet:
                 if not isinstance(section["key"], str) or not section["key"]:
                     raise PolicyError(f"[{label}]: key must be a non-empty string")
                 digest = _digest(section["key"])
+                written[name] = section["key"]
             elif "key_sha256" in section:
                 try:
                     digest = bytes.fromhex(section["key_sha256"])
@@ -481,6 +484,14 @@ class PolicySet:
         names = [e.policy.name for e in entries]
         if len(set(names)) != len(names):
             raise PolicyError("key names must be unique (api-key-N is used for API_KEYS)")
+        # Agents have these keys too, and could be told to send them somewhere.
+        if short := remember_keys(written.values()):
+            log.warning(
+                "leak checks can't look for keys under %d characters: %s. Use a longer key, best "
+                "one made with `siftdog keys create`",
+                MIN_KEY_LENGTH,
+                ", ".join(list(written)[i] for i in short),
+            )
         policies = cls(default=default, entries=entries, rules=rules, key_store=key_store)
         if key_store:
             try:

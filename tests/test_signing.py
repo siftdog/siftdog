@@ -144,6 +144,38 @@ def test_removing_a_whole_run_is_found(log_path, key_path):
     assert "isn't here" in check(lines[:4], key_path).missing[0]  # the latest: from the heads
 
 
+@pytest.mark.parametrize("order", [(1, 0, 2), (0, 2, 1), (2, 1, 0), (1, 2, 0), (2, 0, 1)])
+def test_whole_runs_in_another_order_are_found(log_path, key_path, order):
+    for _ in range(3):
+        run(log_path, key_path, 1)
+    lines = lines_of(log_path)
+    swapped = [line for i in order for line in lines[2 * i : 2 * i + 2]]
+    for heads in (True, False):
+        report = check(swapped, key_path, heads=heads)
+        assert any("is out of order: it began after record 2" in p for p in report.problems)
+
+
+def test_a_partial_log_of_two_servers_is_not_out_of_order(log_path, key_path):
+    a = run(log_path, key_path, 2)
+    run(log_path, key_path, 1)  # names a's third record, which this copy doesn't have
+    a.write({"time": "t", "event": "map"})
+    report = check(lines_of(log_path)[3:], key_path)
+    assert report.problems == [] and report.missing
+
+
+def test_records_from_another_log_with_the_same_key_are_found(log_path, key_path, tmp_path):
+    other = tmp_path / "other.jsonl"
+    run(log_path, key_path, 2)
+    run(other, key_path, 2)
+    both = [*lines_of(log_path), *lines_of(other)]
+    report = check(both, key_path)
+    assert f"is from another log, {other}, not {log_path}" in report.problems[0]
+    assert report.logs == [str(log_path), str(other)]
+    key = [load_key(key_path).public_key()]
+    assert verify(both, key, names=[str(log_path), str(other)]).problems == []  # AUDIT_LOG changed
+    assert verify(lines_of(other), key, names=[str(log_path)]).problems  # in place of this log
+
+
 def test_a_log_that_begins_partway_is_incomplete_not_changed(log_path, key_path):
     run(log_path, key_path, 5)
     report = check(lines_of(log_path)[3:], key_path)
@@ -347,9 +379,14 @@ def test_the_servers_own_log_verifies(log_path, key_path, hits):
         api.post("/crawl", json={"url": "https://docs.example.com/"})
         api.post("/map", json={"url": "https://docs.example.com/"})
     events = [json.loads(line)["event"] for line in lines_of(log_path)]
-    assert events == ["audit.started", "keys.loaded", "search", "extract", "crawl", "map"]
+    requests = [
+        e for name in ("search", "extract", "crawl", "map") for e in (f"{name}.started", name)
+    ]
+    assert events == ["audit.started", "keys.loaded", *requests]
     report = check(lines_of(log_path), key_path)
-    assert report.problems == [] and report.records == 6
+    assert report.problems == [] and report.records == 10 and report.unfinished == 0
+    cut = lines_of(log_path)[:-1]  # killed while it made the map
+    assert check(cut, key_path, heads=False).unfinished == 1
 
 
 # --- the command ---------------------------------------------------------------------
@@ -428,6 +465,23 @@ def test_this_servers_last_records_are_not_expected_in_anothers_log(
     own = format_public_key(load_key(key_path).public_key())
     code, out = audit_command("verify", str(tmp_path / "kept.jsonl"), "--public-key", own)
     assert code == 0 and "wouldn't show" not in out  # its own log: the end is checked
+
+
+def test_verify_names_the_log_and_can_be_told_which_it_is(
+    log_path, key_path, tmp_path, audit_command
+):
+    other = tmp_path / "other.jsonl"
+    run(log_path, key_path, 1)
+    run(other, key_path, 1).write({"time": "t", "event": "map.started", "id": "1"})
+    code, out = audit_command("verify", str(other))
+    assert code == 0 and f"of the log {other}," in out
+    assert "Note: 1 request started and didn't finish here" in out
+    code, out = audit_command("verify", "--log", str(log_path), str(other))
+    assert code == 1 and "from another log" in out and "name each log" not in out
+    code, out = audit_command("verify", str(log_path), str(other))
+    assert code == 1 and "name each log with --log" in out
+    names = ("--log", str(log_path), "--log", str(other))
+    assert audit_command("verify", *names, str(log_path), str(other))[0] == 0
 
 
 def test_commands_without_a_key_say_what_to_do(log_path, audit_command):
