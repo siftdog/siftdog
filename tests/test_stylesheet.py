@@ -335,3 +335,43 @@ def test_a_large_stylesheet_takes_bounded_time(css):
     cleaned, _ = strip_hidden_html(f"<style>{css}</style><body>{page}</body>")
     assert cleaned.count("three") in (0, 4000)
     assert time.monotonic() - began < 15
+
+
+def test_a_long_page_with_many_nested_rules_takes_few_steps(monkeypatch):
+    """Each link of a long article has the same elements around it: rules such as `.box .list a` are
+    checked against those once, not once for each link."""
+    monkeypatch.setattr("siftdog.stylesheet.MAX_STEPS", 60_000)
+    rules = "".join(f".article .box{n} a{{margin:0}}" for n in range(100))
+    rules += ".article .box1 .gone{display:none}"
+    links = "<p><a href=/x>link</a> text</p>" * 300
+    boxes = "".join(f"box{n}" + " " for n in range(0, 100, 10))
+    body = f'<div class="article">{"<div>" * 30}<div class="{boxes}">{links}</div>{"</div>" * 30}'
+    body += '<div class="box1"><b class="gone">Hidden</b></div></div>'
+    html = f"<!doctype html><html><head><style>{rules}</style></head><body>{body}</body></html>"
+    cleaned, _ = strip_hidden_html(html)
+    assert "Hidden" not in cleaned
+    assert "link" in cleaned
+
+
+@pytest.mark.parametrize(
+    ("selector", "hidden"),
+    [
+        (".a .b i", "12"),
+        (".a > .b i", "1"),
+        (".n ~ i", "4"),
+        (".n + i", ""),
+        (".a .n ~ i", ""),
+        (".gone i", ""),
+        (".a i[title]", "2"),
+    ],
+)
+def test_what_is_around_or_before_an_element(selector, hidden):
+    html = (
+        f"<!doctype html><html><head><style>{selector}{{display:none}}</style></head><body>"
+        "<p>Text of the page that stays, long enough to be most of it. And one more sentence.</p>"
+        '<div class="a"><div class="b"><i>one</i></div><p><u class="b"><i title="x">two</i></u></p>'
+        '</div><div class="c"><i>three</i><u class="n">x</u><u>y</u><i>four</i></div></body></html>'
+    )
+    cleaned, _ = strip_hidden_html(html)
+    words = {"1": "one", "2": "two", "3": "three", "4": "four"}
+    assert {n for n, word in words.items() if f">{word}<" not in cleaned} == set(hidden)

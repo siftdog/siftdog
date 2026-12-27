@@ -582,6 +582,10 @@ class _Page:
         self.tagged: dict[str, list[Element]] = defaultdict(list)
         self.classes: dict[Element, frozenset[str]] = {}
         self.places: dict[Element, dict[Element, tuple[int, int, int, int]]] = {}
+        self.having: dict[str, list[Element]] = defaultdict(list)  # an attribute
+        self.split: dict[object, tuple[list, object]] = {}  # _parts() of each selector
+        # For a selector: whether it matches an element or one around it (or one before it).
+        self.reached: dict[tuple[object, str], dict[Element, bool]] = {}
         # Without a doctype (lxml then gives this one), classes and ids are the same in any case.
         page = root.getroottree().docinfo
         self.quirks = not page.doctype or "HTML 4.0 Transitional" in (page.public_id or "")
@@ -593,9 +597,17 @@ class _Page:
                 self.named[f".{name}"].append(el)
             if el.get("id"):
                 self.named[f"#{self.fold(el.get('id'))}"].append(el)
+            for name in el.keys():
+                self.having[name].append(el)
 
     def fold(self, name: str) -> str:
         return name.lower() if self.quirks else name
+
+    def parts(self, tree: object) -> tuple[list, object]:
+        found = self.split.get(tree)
+        if found is None:
+            found = self.split[tree] = _parts(tree)
+        return found
 
     def step(self, count: int = 1) -> None:
         self.steps -= count
@@ -627,21 +639,43 @@ class _Page:
     def select(self, tree: object) -> list[Element]:
         """The elements a selector matches now."""
         candidates = self.all
-        for part in _parts(tree)[0]:
-            if isinstance(part, parser.Class):
-                some = self.named.get(self.fold(f".{part.class_name}"), [])
-            elif isinstance(part, parser.Hash):
-                some = self.named.get(self.fold(f"#{part.id}"), [])
-            elif isinstance(part, parser.Element) and part.element:
-                some = self.tagged.get(part.element.lower(), [])
-            else:
-                continue
-            if len(some) < len(candidates):
-                candidates = some
+        asked = [(part, self.with_part(part)) for part in self.parts(tree)[0]]
+        # Attributes only when nothing else narrows it down: a selector with something unknown in it
+        # is given up at the first element that shows it, so it matters which are tried.
+        for with_attributes in (False, True):
+            if with_attributes and candidates is not self.all:
+                break
+            for part, some in asked:
+                if some is None or isinstance(part, parser.Attrib) != with_attributes:
+                    continue
+                if len(some) < len(candidates):
+                    candidates = some
+        # Most rules of a large stylesheet are for something that isn't on this page.
+        around = self.parts(tree)[1]
+        while candidates and around is not None:
+            self.step()
+            parts, further = self.parts(around.selector)
+            if any(self.with_part(part) == [] for part in parts):
+                return []
+            around = further
+        self.reached.clear()
         try:
             return [el for el in candidates if self.matches(tree, el)]
         except (_Unknown, RecursionError):
             return []
+
+    def with_part(self, part: object) -> list[Element] | None:
+        """The elements with the class, id, tag or attribute that a simple selector asks for; None
+        if it asks for something else."""
+        if isinstance(part, parser.Class):
+            return self.named.get(self.fold(f".{part.class_name}"), [])
+        if isinstance(part, parser.Hash):
+            return self.named.get(self.fold(f"#{part.id}"), [])
+        if isinstance(part, parser.Element) and part.element:
+            return self.tagged.get(part.element.lower(), [])
+        if isinstance(part, parser.Attrib):
+            return self.having.get(part.attrib.lower(), [])
+        return None
 
     def could_match(self, tree: object, el: Element, by_script: bool) -> bool:
         """Whether a selector matches an element in some state of the page. `by_script`: with any
@@ -657,7 +691,7 @@ class _Page:
 
     def matches(self, tree: object, el: Element, loosely: str = "") -> bool:
         self.step()
-        parts, combined = _parts(tree)
+        parts, combined = self.parts(tree)
         if loosely:
             named = [p for p in parts if isinstance(p, (parser.Class, parser.Hash))]
             if named and not any(self.has(p, el) for p in named):
@@ -684,11 +718,26 @@ class _Page:
         if combined.combinator == "+":
             before = next(el.itersiblings(lxml.etree.Element, preceding=True), None)
             return before is not None and self.matches(around, before, loosely)
-        if combined.combinator == "~":
-            others = el.itersiblings(lxml.etree.Element, preceding=True)
-        else:
-            others = el.iterancestors()
-        return any(self.matches(around, other, loosely) for other in others)
+        if loosely:
+            return any(self.matches(around, o, loosely) for o in _others(el, combined.combinator))
+        return self.reaches(around, el, combined.combinator)
+
+    def reaches(self, tree: object, el: Element, combinator: str) -> bool:
+        """Whether a selector matches an element around this one, or before it for "~". Remembers
+        the answer for those it passes: the links of a long page share most of what is around
+        them."""
+        known = self.reached.setdefault((tree, combinator), {})
+        passed, found = [], False
+        for other in _others(el, combinator):
+            if other in known:
+                found = known[other]
+                break
+            passed.append(other)
+            if self.matches(tree, other):
+                found = True
+                break
+        known.update(dict.fromkeys(passed, found))
+        return found
 
     def has(self, part: object, el: Element, loosely: str = "") -> bool:
         """Whether an element is what one simple selector says."""
@@ -749,6 +798,12 @@ class _Page:
                 for child, n, kind in forward
             }
         return self.places[parent][el][2 * from_the_end + of_its_kind]
+
+
+def _others(el: Element, combinator: str) -> Iterator[Element]:
+    if combinator == "~":
+        return el.itersiblings(lxml.etree.Element, preceding=True)
+    return el.iterancestors()
 
 
 def _changes_alone(part: object) -> bool:
