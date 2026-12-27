@@ -10,7 +10,8 @@ Two kinds of finding:
 - A known credential format (GitHub, AWS, Slack, Stripe, ... tokens, private keys, JWTs, Siftdog
   keys), as written, under up to three layers of percent-, base64-, base32- or hex-encoding, broken
   up by line breaks, tabs or invisible characters, or spread over the labels of a hostname.
-  Refused when the key's `leak_checks` is "block" (the default).
+  Refused when the key's `leak_checks` is "block" (the default). So are the keys an operator made up
+  for this server (API_KEYS, or `key` in the policy), which have no format: see `remember_keys`.
 - A rule of thumb: encoded text, long random-looking strings, a password in a URL. Ordinary URLs
   have these too, so they are only ever recorded.
 
@@ -29,7 +30,7 @@ import hashlib
 import math
 import re
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -93,6 +94,25 @@ MAX_LENGTH = 16_384
 
 
 TOO_LONG = "too-long-to-check"
+OWN_KEY = "api-key"  # one of this server's own that has no known format
+
+# A shorter key could be part of any text, so it isn't looked for.
+MIN_KEY_LENGTH = 8
+
+
+@dataclass(frozen=True)
+class _Form:
+    """A way of writing one of this server's keys, in lower case."""
+
+    text: str
+    key: str
+    before: int = 0  # characters around it that hold a part of the key too
+    after: int = 0
+
+
+# What `remember_keys` was given. For the whole process, like the formats above: every text sent or
+# logged is checked for them, whichever part of the server handles it.
+_own_forms: tuple[_Form, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -110,11 +130,58 @@ class Leak:
     def describe(self, where: str, action: str) -> dict[str, Any]:
         """The finding as the audit log lists it, never with the secret. The hash is of the
         decoded secret, so `printf %s "$TOKEN" | sha256sum` tells which one it was. A password
-        gets none: it may be guessable from its hash."""
+        gets none, nor does a key someone made up: they may be guessable from their hash."""
         record: dict[str, Any] = {"kind": self.kind, "where": where, "action": action}
-        if self.secret is not None:
+        if self.secret is not None and self.kind != OWN_KEY:
             record["sha256"] = hashlib.sha256(self.secret.encode("utf-8")).hexdigest()
         return record
+
+
+def remember_keys(keys: Iterable[str]) -> list[int]:
+    """Look for these keys of this server from now on. Those in a known format are found anyway.
+    Returns the places in `keys` of the ones too short to look for."""
+    global _own_forms
+    forms = dict.fromkeys(_own_forms)
+    short = []
+    for i, key in enumerate(keys):
+        if len(key) < MIN_KEY_LENGTH:
+            short.append(i)
+        elif not (m := _SECRET.fullmatch(key)) or _placeholder(_kind(m), key):
+            forms |= dict.fromkeys(_forms(key))
+    _own_forms = tuple(forms)
+    return short
+
+
+def _forms(key: str) -> Iterator[_Form]:
+    """`key` as written, and without its dots, which are lost when a hostname's labels are joined.
+    One under 20 characters is shorter than the encoded text `_decoded` looks at, so it's also
+    encoded here, once, at each place it can have in a longer encoded text."""
+    yield _Form(_lower(key), key)
+    bare = key.replace(".", "")
+    if bare != key and len(bare) >= MIN_KEY_LENGTH:
+        yield _Form(_lower(bare), key)
+    if len(key) >= 20:
+        return
+    raw = key.encode()
+    yield _Form(raw.hex(), key)
+    for encode, bits, group in (
+        (base64.b64encode, 6, 3),
+        (base64.urlsafe_b64encode, 6, 3),
+        (base64.b32encode, 5, 5),
+    ):
+        for offset in range(group):
+            # Only the characters that hold nothing but the key: the others depend on what's around.
+            first = -(-offset * 8 // bits)
+            last = (offset + len(raw)) * 8 // bits
+            text = encode(b"\0" * offset + raw).decode()[first:last]
+            whole = (offset + len(raw)) * 8 % bits == 0
+            yield _Form(text.lower(), key, int(offset * 8 % bits != 0), int(not whole))
+
+
+def _lower(text: str) -> str:
+    """`text` in lower case, each character still at its place (a few become two)."""
+    lower = text.lower()
+    return lower if len(lower) == len(text) else "".join(c.lower()[0] for c in text)
 
 
 def scan(text: str) -> list[Leak]:
@@ -191,9 +258,16 @@ def _search(text: str, depth: int) -> Iterator[tuple[str, str, int, int]]:
     while m := _SECRET.search(text, position):
         # From the next character: one match may have swallowed the start of another.
         position = m.start() + 1
-        kind = m.lastgroup.replace("_", "-")
+        kind = _kind(m)
         if not _placeholder(kind, m.group()):
             yield kind, m.group(), m.start(), m.end()
+    if _own_forms:
+        lower = _lower(text)
+        for form in _own_forms:
+            position = -1
+            while (position := lower.find(form.text, position + 1)) >= 0:
+                end = position + len(form.text) + form.after
+                yield OWN_KEY, form.key, max(0, position - form.before), min(len(text), end)
     for view, locate in _joined(text):
         for kind, value, start, end in _search(view, depth):
             yield kind, value, *locate(start, end)
@@ -201,6 +275,10 @@ def _search(text: str, depth: int) -> Iterator[tuple[str, str, int, int]]:
         for view, locate in _decoded(text):
             for kind, value, start, end in _search(view, depth - 1):
                 yield kind, value, *locate(start, end)
+
+
+def _kind(m: re.Match[str]) -> str:
+    return m.lastgroup.replace("_", "-")
 
 
 def _placeholder(kind: str, value: str) -> bool:

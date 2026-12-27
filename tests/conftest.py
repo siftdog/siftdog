@@ -74,6 +74,12 @@ def clean_environment(monkeypatch):
         monkeypatch.delenv(name.upper(), raising=False)
 
 
+@pytest.fixture(autouse=True)
+def no_keys_remembered(monkeypatch):
+    """The leak checks remember a server's own keys for the whole process, so for later tests."""
+    monkeypatch.setattr("siftdog.leaks._own_forms", ())
+
+
 @pytest.fixture
 def hits() -> list[Hit]:
     return [
@@ -94,7 +100,13 @@ def make_client(hits):
     return _make
 
 
-def records(path, keys_events: bool = False) -> list[dict]:
-    """The audit records in `path`; without keys.loaded and keys.changed unless asked for."""
+def records(path, keys_events: bool = False, begun: bool = False) -> list[dict]:
+    """The audit records in `path`; without keys.loaded and keys.changed, and without the ones a
+    request gets when it starts, unless asked for."""
     lines = [json.loads(line) for line in path.read_text().splitlines()]
-    return [r for r in lines if keys_events or not r["event"].startswith("keys.")]
+    return [
+        r
+        for r in lines
+        if (keys_events or not r["event"].startswith("keys."))
+        and (begun or r["event"] == "audit.started" or not r["event"].endswith(".started"))
+    ]

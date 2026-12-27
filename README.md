@@ -621,15 +621,21 @@ URLs given to `/extract`, `/crawl` and `/map`.
   Anthropic, Hugging Face, npm, PyPI, SendGrid, DigitalOcean and Tavily keys, AWS key IDs (not the
   secret access key, which has no format to go by), private keys, JWTs and Siftdog's own keys. They
   are found as written, under up to three layers of percent-, base64-, base32- or hex-encoding,
-  broken up by line breaks or invisible characters, and split over the labels of a hostname. The request gets `403` (a URL
-  in `/extract`'s list goes to `failed_results`). Set `leak_checks = "record"` in the
-  [policy](#per-key-policy) to let an agent through and only record it.
+  broken up by line breaks or invisible characters, and split over the labels of a hostname. The
+  request gets `403` (a URL in `/extract`'s list goes to `failed_results`). Set
+  `leak_checks = "record"` in the [policy](#per-key-policy) to let an agent through and only record
+  it.
+- **So are keys you made up** for `API_KEYS` or a policy's `key`, as `api-key`, if they have at
+  least 8 characters. One under 20 is found under one layer of encoding, not three. One you gave as
+  `key_sha256` isn't found, since Siftdog doesn't know it. Keys from `siftdog keys` have none of
+  these limits.
 - **Text over 16,384 characters is refused too**, as too long to check.
 - **Rules of thumb are only recorded**: text hidden in an encoding, long random-looking strings,
   a password in a URL. Ordinary links have these too.
 - **The audit record says what was found, never the secret**: `leaks` lists the kind, where it
   was, whether it was blocked, and the secret's SHA-256, so `printf %s "$TOKEN" | sha256sum`
-  tells which one to replace. Everywhere else in the record it reads `[redacted github-token]`.
+  tells which one to replace. An `api-key` gets no hash, since a simple one could be guessed from
+  it. Everywhere else in the record a secret reads `[redacted github-token]`.
 - **Redirects are recorded, not refused**: the site chose that address, and signed download links
   look like credentials.
 
@@ -649,7 +655,8 @@ is on by default and writes to stdout; set `AUDIT_LOG` to a file path to write t
 (or `stderr`, or `off`):
 
 ```json
-{"time": "2026-12-09T14:02:11.408Z", "event": "extract", "key": "docs-agent",
+{"time": "2026-12-09T14:02:11.408Z", "event": "extract", "id": "5f1c0a9be27d4683",
+ "key": "docs-agent",
  "urls": ["https://docs.python.org/3/whatsnew/3.14.html", "https://internal.example.com/"],
  "results": [{"url": "https://docs.python.org/3/whatsnew/3.14.html",
               "sha256": "107112e591f84d4e8757707dd4c11691527cbf969efef0e1f02b0e2f8fbed14e"}],
@@ -658,6 +665,9 @@ is on by default and writes to stdout; set `AUDIT_LOG` to a file path to write t
  "outcome": "ok", "status": 200, "duration_ms": 412}
 ```
 
+- Each request has two records with the same `id`: one when it starts, such as `extract.started`,
+  with what was asked for, and the one above when it ends. If the server is killed in between, the
+  first still shows what it was doing, though not every page a crawl had reached.
 - `key` is the agent's name: `claude-code` for the key `siftdog keys create claude-code` made,
   the section's name for a key in the [policy](#per-key-policy), `api-key-1`, ... for
   `API_KEYS`, `anonymous` when no key is needed. Never the key itself.
@@ -716,7 +726,9 @@ It reports records that were edited, removed, added, reordered or can't be read,
 `1` if there are any. To let someone else check a copy, give them the output of `siftdog audit public-key` for
 `siftdog audit verify --public-key`. `--partial` accepts a log that begins partway, such as one
 day's records, or after a container was recreated (Docker deletes the old container's log).
-`--allow-unsigned` accepts records without a signature at the start, from before signing was on:
+`--log NAME` says which log it should be (its `AUDIT_LOG`, `stdout` by default). Without it, the
+command shows the name and refuses only a mix of logs; repeat it if you changed `AUDIT_LOG`. It
+also says how many requests started and have no end. `--allow-unsigned` accepts records without a signature at the start, from before signing was on:
 nothing shows who wrote those.
 
 - Records gain `chain` (one run of the server), `seq`, `prev` (the SHA-256 of the record before)

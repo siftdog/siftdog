@@ -5,7 +5,7 @@ import ipaddress
 import logging
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from datetime import datetime, timedelta
 from typing import NoReturn
 
@@ -518,6 +518,14 @@ def run_audit(argv: list[str]) -> None:
         help="accept records without a signature in front of the first signed one: right if the "
         "log goes back to before signing was turned on, but anyone could have written them",
     )
+    check.add_argument(
+        "--log",
+        action="append",
+        metavar="NAME",
+        help="the AUDIT_LOG these records were written to (`stdout` for the default), so records "
+        "from another log signed with the same key are refused; repeat it if AUDIT_LOG changed. By "
+        "default, all must be from the log the first run names",
+    )
     actions.add_parser("public-key", help="print the key others need to verify this log")
     args = parser.parse_args(argv)
     path = get_settings().audit_signing_key
@@ -546,10 +554,10 @@ def run_audit(argv: list[str]) -> None:
     ours = own is not None and format_public_key(own.public_key()) in map(format_public_key, keys)
     heads = Heads(path).read() if ours else None
     try:
-        report = verify(read_lines(args.files), keys, heads)
+        report = verify(read_lines(args.files), keys, heads, names=args.log or ())
     except OSError as e:
         fail(f"siftdog: cannot read {e.filename}: {e.strerror}")
-    raise SystemExit(print_report(report, args.partial, args.allow_unsigned))
+    raise SystemExit(print_report(report, args.partial, args.allow_unsigned, args.log or ()))
 
 
 def read_lines(files: list[str]) -> Iterator[str]:
@@ -562,7 +570,13 @@ def read_lines(files: list[str]) -> Iterator[str]:
                 yield from f
 
 
-def print_report(report: Report, partial: bool, allow_unsigned: bool, most: int = 20) -> int:
+def print_report(
+    report: Report,
+    partial: bool,
+    allow_unsigned: bool,
+    names: Collection[str] = (),
+    most: int = 20,
+) -> int:
     """Print what `siftdog audit verify` found; returns its exit code."""
     missing = [] if partial else report.missing
     unsigned = ""
@@ -576,13 +590,17 @@ def print_report(report: Report, partial: bool, allow_unsigned: bool, most: int 
         print("NOT VERIFIED: there are no signed records here")
         return 1
     runs = "1 run" if report.runs == 1 else f"{report.runs} runs"
-    what = f"{report.records} signed records from {runs}, {report.first_time} to {report.last_time}"
+    where = f" of the log {' and '.join(report.logs)}" if report.logs else ""
+    times = f"{report.first_time} to {report.last_time}"
+    what = f"{report.records} signed records from {runs}{where}, {times}"
     if failed:
         print(f"NOT VERIFIED: {what}")
         for problem in first_names(failed, most):
             print(f"  {problem}")
         if missing and not report.problems:
             print("If that's expected, --partial checks the records that are here.")
+        if len(report.logs) > 1 and not names:
+            print("If AUDIT_LOG was changed, name each log with --log.")
     else:
         print(f"OK: {what}. None edited, removed or reordered.")
     for gap in report.recent:
@@ -592,6 +610,12 @@ def print_report(report: Report, partial: bool, allow_unsigned: bool, most: int 
             print(f"Note: {gap}")
     if report.lost:
         print(f"Note: the server couldn't write {report.lost} records (its own log says why).")
+    if report.unfinished:
+        count = "1 request" if report.unfinished == 1 else f"{report.unfinished} requests"
+        print(
+            f"Note: {count} started and didn't finish here: the server was stopped partway, "
+            "was still at work, or couldn't write the end."
+        )
     if unsigned and allow_unsigned:
         print(f"Note: {unsigned}.")
     if report.records and not report.end_checked:
