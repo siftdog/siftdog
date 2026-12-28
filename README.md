@@ -218,6 +218,8 @@ outside that gets `403` or `429`, and is logged too. See [Per-key policy](#per-k
 Siftdog is also an [MCP](https://modelcontextprotocol.io) server with four read-only tools:
 `siftdog_search`, `siftdog_extract`, `siftdog_crawl` and `siftdog_map`.
 
+[![Siftdog MCP server](https://glama.ai/mcp/servers/siftdog/siftdog/badges/score.svg)](https://glama.ai/mcp/servers/siftdog/siftdog)
+
 **Connect to a running Siftdog server** (Streamable HTTP at `/mcp`). With Claude Code:
 
 ```bash
