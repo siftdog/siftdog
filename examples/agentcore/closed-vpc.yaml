@@ -156,10 +156,14 @@ Resources:
             Principal: "*"
             Action: ecr:GetAuthorizationToken
             Resource: "*"
+            Condition:
+              StringEquals: { aws:PrincipalAccount: !Ref AWS::AccountId }
           - Effect: Allow
             Principal: "*"
             Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
             Resource: !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${EcrRepository}"
+            Condition:
+              StringEquals: { aws:PrincipalAccount: !Ref AWS::AccountId }
   EcrDockerEndpoint:
     Type: AWS::EC2::VPCEndpoint
     Properties:
@@ -176,10 +180,14 @@ Resources:
             Principal: "*"
             Action: ecr:GetAuthorizationToken
             Resource: "*"
+            Condition:
+              StringEquals: { aws:PrincipalAccount: !Ref AWS::AccountId }
           - Effect: Allow
             Principal: "*"
             Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
             Resource: !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${EcrRepository}"
+            Condition:
+              StringEquals: { aws:PrincipalAccount: !Ref AWS::AccountId }
   LogsEndpoint:
     Type: AWS::EC2::VPCEndpoint
     Properties:
@@ -196,6 +204,8 @@ Resources:
             Principal: "*"
             Action: logs:*
             Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:*"
+            Condition:
+              StringEquals: { aws:PrincipalAccount: !Ref AWS::AccountId }
   ModelEndpoint:
     Type: AWS::EC2::VPCEndpoint
     Properties:
