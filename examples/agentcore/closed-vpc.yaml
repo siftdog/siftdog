@@ -138,7 +138,7 @@ Resources:
 
   # Each endpoint has a policy, because the default lets anyone's credentials through: code in the
   # sandbox could send data to another AWS account's logs, registry or bucket. These limit what
-  # can be reached, not whose credentials make the call, except at the model's endpoint: see
+  # can be reached and, except for the S3 layer bucket, whose credentials make the call: see
   # "What is still open" in docs/agentcore.md.
   EcrApiEndpoint:
     Type: AWS::EC2::VPCEndpoint
