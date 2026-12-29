@@ -26,7 +26,7 @@ WAIT_FOR_START = 60.0  # seconds: Compose starts SearXNG alongside Siftdog, and 
 RETRY_EVERY = 2.0
 FIX = (
     "For search that doesn't depend on SearXNG, add a search API key as a fallback, e.g. "
-    "SEARCH_PROVIDERS=searxng,brave with BRAVE_API_KEY (README: Search providers)."
+    "SEARCH_PROVIDERS=searxng,brave with BRAVE_API_KEY (docs/reference.md: Search providers)."
 )
 
 

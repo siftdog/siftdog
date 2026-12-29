@@ -40,5 +40,5 @@ agent needs, refuses the rest, and adds the API key, so the key isn't in the san
 ## What it doesn't show
 
 Leaks in a form the checks don't know. See the limits in
-[Leak checks](../../README.md#leak-checks). And `compose.yml` sets `ALLOW_PRIVATE_NETWORKS=true`
+[Leak checks](../../docs/reference.md#leak-checks). And `compose.yml` sets `ALLOW_PRIVATE_NETWORKS=true`
 only because its "internet" is another container: leave that out anywhere else.

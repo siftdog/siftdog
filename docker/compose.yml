@@ -29,7 +29,7 @@ services:
     environment:
       SEARXNG_URL: http://searxng:8080
       # The names /mcp answers to besides localhost. `api` is this service's name to the agents
-      # that `siftdog run` or a closed network put next to it (README: Make it the only door).
+      # that `siftdog run` or a closed network put next to it (docs/only-door.md).
       MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-api,api:*}
       # The keys `siftdog keys create` makes, as hashes, in the siftdog-data volume.
       KEY_STORE: /data/keys.json
@@ -82,7 +82,7 @@ services:
       - browser
 
   browser:
-    # Chromium, for pages that build their text with JavaScript (README: JavaScript rendering).
+    # Chromium, for pages that build their text with JavaScript (docs/reference.md: JavaScript rendering).
     # It reaches nothing but the API, which fetches every file a page asks for with the same
     # checks as any page: the browser can't reach the internet, your network or this host. To
     # read pages from their HTML only, remove this service and the api's BROWSER_URL.

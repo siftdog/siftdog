@@ -2,7 +2,7 @@
 
 Let the sandbox your agent runs in reach one host, Siftdog, and let Siftdog reach the web. The
 agent can still search and read pages, under its key's rules, with
-[leak checks](../README.md#leak-checks) and an [audit record](../README.md#audit-log) of each call.
+[leak checks](reference.md#leak-checks) and an [audit record](reference.md#audit-log) of each call.
 
 Three things are the same everywhere:
 
@@ -31,8 +31,8 @@ issue if another has changed.
 ## Docker Compose
 
 An `internal` network has no route out. Put the agent on it, and Siftdog on it and the default
-network: see the README's
-[example](../README.md#make-it-the-only-door), or run the
+network: see the
+[example](only-door.md#with-docker-compose), or run the
 [demo](../examples/only-door/README.md).
 
 `internal` alone leaves one thing open: the Docker host has an address on the network, so the agent
@@ -41,7 +41,7 @@ can reach whatever listens on the host, such as a database or another container'
 Docker Engine 28 or later. Docs:
 [gateway modes](https://docs.docker.com/engine/network/port-publishing/).
 
-[`siftdog run`](../README.md#or-start-the-agent-with-one-command) makes such a network for one
+[`siftdog run`](only-door.md#with-one-command-siftdog-run) makes such a network for one
 agent, checks from inside that nothing but Siftdog is within reach, and removes it afterwards.
 
 ### With gVisor
