@@ -27,8 +27,10 @@ as they exist: see [cleaning up](#clean-up).
 
 ## 1. Run Siftdog
 
-On a Linux instance in the VPC that has internet access, with Docker and Docker Compose (Amazon
-Linux's Docker package comes without Compose):
+On a Linux instance in the VPC that has internet access, with Docker Engine 28 or later and Docker
+Compose (Amazon Linux's Docker package comes without Compose, and may be older: check
+`docker version`). Before Engine 28, Docker can't keep the browser that renders pages away from
+services on the instance itself.
 
 ```bash
 mkdir siftdog && cd siftdog
@@ -155,6 +157,14 @@ an answer from Siftdog and, in `us-east-1`, no S3 bucket but ECR's.
   [can use its credentials](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-security-best-practices.html).
   Every permission and endpoint you add is something a hijacked agent can use, S3 and Lambda
   above all.
+- **Requests signed with someone else's AWS keys.** The endpoint policies limit what a request
+  can reach: your image, your log groups, your models, ECR's layer bucket. Except at the model's
+  endpoint, they don't limit whose credentials sign it. An agent that was handed another
+  account's keys could make a request the endpoint lets through or refuses, such as
+  `ecr:GetAuthorizationToken`, and that account's own CloudTrail may record it, with whatever the
+  agent put in the request's name or headers. We haven't tried this on AWS. A condition on
+  `aws:PrincipalAccount` would close it for ECR and the logs, but not for the layer bucket, which
+  ECR's own links sign; we left it out because the template was tested without it.
 - **AgentCore's other tools.** Browser and Code Interpreter run in networks of their own, not in
   this one. The agent can't reach them from here. If you add an endpoint for them, or call them
   from outside, close their networks too.
