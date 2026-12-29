@@ -149,8 +149,9 @@ crw, hosted search APIs, AI gateways and egress proxies.
 ## Siftdog Cloud
 
 Rather not run a server? [Siftdog Cloud](https://siftdog.com/pricing/) is our hosted version, paid per
-request, with 125 free credits. Its API is at `https://api.siftdog.com`, with MCP at `/mcp`. It has the same API and per-key rules, but no signed audit log or
-JavaScript rendering: [what differs](https://docs.siftdog.com/cloud-or-self-hosted/).
+request, with 125 free credits. Its API is at `https://api.siftdog.com`, with MCP at `/mcp`. It has the
+same tools and per-key rules, but no signed audit log or JavaScript rendering:
+[what differs](https://docs.siftdog.com/cloud-or-self-hosted/).
 
 ## Help and contributing
 
