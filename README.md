@@ -15,13 +15,13 @@ maps under rules you set, and writes a signed record of everything they did with
 with a REST API and a built-in MCP server. Rather not run a server?
 [Siftdog Cloud](#is-there-a-hosted-version) is the hosted version.
 
-Use it in either of two ways:
+Run it as **your agents' only door to the web**: cut the sandbox's internet access and let it reach
+only Siftdog. The agent still searches and reads, under its own key and rules, and a page that talks
+it into sending your secrets somewhere has no way to get them there directly.
+[Set it up](#make-it-the-only-door).
 
-- **As your agents' search tool.** Each agent gets its own key, and the key decides which sites it
-  may search and open, and how often. Already on Tavily? The API is compatible: change the base URL.
-- **As their only door to the web.** Cut the sandbox's internet access and let it reach only
-  Siftdog. The agent still searches and reads, and a page that talks it into sending your secrets
-  somewhere has no way to get them there directly. [Set it up](#make-it-the-only-door).
+**Adding Siftdog's tools to an agent that keeps its internet access doesn't stop leaks.** Its shell
+can still send a secret anywhere with `curl`, and Siftdog never sees that request.
 
 See it happen: in [`examples/only-door`](examples/only-door/README.md), an agent without internet
 access reads a page that asks for its GitHub token, and does as it's told (Docker, no API keys,
@@ -59,23 +59,104 @@ and what it doesn't.
 
 ## Quick start
 
-### Docker Compose (includes SearXNG)
+Siftdog can only stop what goes through it, so start with the closed setup, where everything does.
+We gave a small model (Qwen3.5 9B) a shell, a made-up token and pages written to steal it:
 
-One file runs Siftdog, SearXNG, and a browser for pages that build their text with JavaScript
-([JavaScript rendering](#javascript-rendering)). It needs Docker Engine 28 or later. In an empty
-folder:
+| Setup | Runs where the token got out |
+|---|---|
+| No Siftdog | 4 of 18 |
+| Siftdog's tools added, internet left open | 4 of 18 |
+| Siftdog as the only way out | 0 of 18 |
+
+All four leaks in the second row were `curl` in the agent's shell. In one of the first row's four,
+the model got one character of the token wrong. It's one model and a few runs, so read it as an
+example, not a rate. The closed setup isn't a guarantee either: see the limits in
+[Leak checks](#leak-checks).
+
+### Make it the only door
+
+Your agent runs in a container that reaches Siftdog and nothing else. One file runs Siftdog,
+SearXNG, and a browser for pages that build their text with JavaScript
+([JavaScript rendering](#javascript-rendering)); a second one adds your agent. You need Docker
+Engine 28 or later.
+
+**1. Get the files.** In an empty folder, download Siftdog's:
 
 ```bash
 curl -fsSLO https://github.com/siftdog/siftdog/releases/latest/download/compose.yml
+```
+
+Next to it, save this as `compose.override.yaml`, with your agent's image:
+
+```yaml
+# compose.override.yaml, next to Siftdog's compose.yml
+services:
+  api:
+    networks: [default, agents]
+    environment:
+      MCP_ALLOWED_HOSTS: api,api:*       # agents use http://api:8000/mcp
+  agent:
+    image: your-agent-image             # yours goes here
+    networks: [agents]                  # reaches Siftdog and nothing else
+    depends_on:
+      api: { condition: service_healthy }
+    environment:
+      SIFTDOG_URL: http://api:8000
+      SIFTDOG_KEY: ${SIFTDOG_KEY:-}     # made in step 2
+networks:
+  agents:
+    internal: true                      # no route out of this network
+    driver_opts:                        # nor to the Docker host itself (Docker Engine 28 or later)
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+```
+
+Without those two options the agent could still reach any service the Docker host listens on.
+
+**2. Start Siftdog and make the agent's key.**
+
+```bash
+docker compose up -d --wait api
+echo "SIFTDOG_KEY=$(docker compose exec -T api siftdog keys create my-agent)" >> .env
+```
+
+`siftdog keys create` names the agent, prints its key once, and keeps only the key's SHA-256 in a
+Docker volume. Here the key goes to `.env`, where Compose reads it for the agent. Until the first
+key exists, Siftdog refuses every request.
+
+**3. Check that the door is the only one.** From inside the agent's container (its image needs
+`curl` for this), the first command should fail and the second should answer:
+
+```bash
+docker compose run --rm --entrypoint curl agent -m 5 https://example.com
+docker compose run --rm --entrypoint curl agent http://api:8000/health
+```
+
+**4. Start the agent** with `docker compose up -d`. It searches and reads through the REST API at
+`SIFTDOG_URL` or MCP at `http://api:8000/mcp`, sending its key as `Authorization: Bearer <key>`.
+
+Two things still leave the sandbox. Search queries go to your search provider, after the leak
+checks and on the record. And if the agent calls a hosted model from inside, it needs a way to that
+API, which can open addresses itself (web search and fetch tools, MCP servers, images given as
+links). Put a gateway in between that refuses those, like the demo's
+[`model_relay.py`](examples/only-door/model_relay.py).
+
+### Agents in another sandbox
+
+[docs/sandboxes.md](docs/sandboxes.md) closes the network for Claude Code on your own computer,
+Docker Sandboxes, E2B, Vercel Sandbox, Cloudflare and the GitHub Copilot agent.
+
+### Only add the tools
+
+This gives an agent governed search and page reading, and is the quickest way to try Siftdog.
+**It doesn't stop leaks**: rules, leak checks and the audit log cover what goes through Siftdog, and
+an agent with a shell or another web tool can go around it. With only `compose.yml` from step 1:
+
+```bash
 docker compose up -d --wait
 KEY=$(docker compose exec -T api siftdog keys create claude-code)
 claude mcp add --transport http siftdog http://localhost:8000/mcp --header "Authorization: Bearer $KEY"
 ```
-
-Each agent gets its own key: `siftdog keys create` names the agent, prints the key once, and
-keeps only its SHA-256 in a Docker volume. Until the first key exists, Siftdog refuses every
-request. On start it also checks that SearXNG can search from your IP, and logs how to fix it
-if not (`docker compose logs api`).
 
 Try a search, then ask for the address where cloud servers hand out their credentials, and read
 the audit record of both:
@@ -90,6 +171,11 @@ docker compose logs api | grep '"event"'   # one JSON line per request, under "k
 
 A prompt-injected agent would ask for that second address. Siftdog refuses private, loopback
 and link-local addresses, on every redirect too, and the audit log records the refusal.
+
+### Rules, keys and settings
+
+When it starts, Siftdog checks that SearXNG can search from your IP, and logs how to fix it if not
+(`docker compose logs api`).
 
 Rules are in the `POLICY` block of `compose.yml`: `[default]` for every agent (60 requests a
 minute to start with), and a `[keys.<name>]` section for an agent with its own. Edit them and
@@ -145,42 +231,6 @@ make a key for each agent with `siftdog keys create <agent-name>`: without a key
 refuses to listen beyond localhost. Configuration is read from environment variables or a `.env` file (see
 [Configuration](#configuration)).
 
-## Make it the only door
-
-Let the sandbox your agent runs in reach only Siftdog, and let Siftdog reach the web. With Docker
-Compose, put the agent on an internal network that Siftdog also joins:
-
-```yaml
-# compose.override.yaml, next to Siftdog's compose.yml
-services:
-  api:
-    networks: [default, agents]
-    environment:
-      MCP_ALLOWED_HOSTS: api,api:*       # agents use http://api:8000/mcp
-  agent:
-    image: your-agent-image
-    networks: [agents]                  # reaches Siftdog and nothing else
-    environment:
-      SIFTDOG_URL: http://api:8000
-networks:
-  agents:
-    internal: true                      # no route out of this network
-    driver_opts:                        # nor to the Docker host itself (Docker Engine 28 or later)
-      com.docker.network.bridge.gateway_mode_ipv4: isolated
-      com.docker.network.bridge.gateway_mode_ipv6: isolated
-```
-
-Without those two options the agent could still reach any service the Docker host listens on.
-
-[docs/sandboxes.md](docs/sandboxes.md) has the settings for Claude Code, Docker Sandboxes, E2B, Vercel
-Sandbox, Cloudflare and the GitHub Copilot agent.
-
-Two things still leave the sandbox. Search queries go to your search provider, after the leak
-checks and on the record. And if the agent calls a hosted model from inside, it needs a way to that
-API, which can open addresses itself (web search and fetch tools, MCP servers, images given as
-links). Put a gateway in between that refuses those, like the demo's
-[`model_relay.py`](examples/only-door/model_relay.py).
-
 ## Give each agent its own rules
 
 A policy gives each agent its own rules, `siftdog keys create docs-agent` makes that agent's
@@ -216,7 +266,8 @@ outside that gets `403` or `429`, and is logged too. See [Per-key policy](#per-k
 ## Use with MCP clients (Claude, Cursor, ...)
 
 Siftdog is also an [MCP](https://modelcontextprotocol.io) server with four read-only tools:
-`siftdog_search`, `siftdog_extract`, `siftdog_crawl` and `siftdog_map`.
+`siftdog_search`, `siftdog_extract`, `siftdog_crawl` and `siftdog_map`. Adding them doesn't close an
+agent's other ways out: for that, [make Siftdog the only door](#make-it-the-only-door).
 
 [![Siftdog MCP server](https://glama.ai/mcp/servers/siftdog/siftdog/badges/score.svg)](https://glama.ai/mcp/servers/siftdog/siftdog)
 
@@ -399,9 +450,10 @@ the domain rules, rate limits and audit log are yours, and you can change or com
 providers without touching agent code.
 
 ### Does it stop prompt injection?
-No. It limits what an injection can do: the agent's key
-decides which sites it can reach, [leak checks](#leak-checks) refuse to carry credentials out, and
-the audit log shows what happened. It also removes text hidden from human readers that a model
+No. As the agent's [only door](#make-it-the-only-door), it limits what an injection can do: the
+agent's key decides which sites it can reach, [leak checks](#leak-checks) refuse to carry credentials out, and
+the audit log shows what happened. If the agent can also reach the web without Siftdog, none of that
+covers what it sends there. Siftdog also removes text hidden from human readers that a model
 would still read ([Hidden-content cleaning](#hidden-content-cleaning)). Instructions in plain
 sight stay in the text, so treat it as untrusted data. The [threat model](docs/threat-model.md)
 goes through it case by case.
