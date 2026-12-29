@@ -672,15 +672,23 @@ leaves, DNS lookups included: search queries, `include_domains` / `exclude_domai
 URLs given to `/extract`, `/crawl` and `/map`.
 
 - **Known credential formats are refused**: GitHub, GitLab, Google, Slack, Stripe, OpenAI,
-  Anthropic, Hugging Face, npm, PyPI, SendGrid, DigitalOcean and Tavily keys, AWS key IDs (not the
-  secret access key, which has no format to go by), private keys, JWTs and Siftdog's own keys. They
-  are found as written, under up to three layers of percent-, base64-, base32- or hex-encoding,
-  broken up by line breaks or invisible characters, and split over the labels of a hostname. The
-  request gets `403` (a URL in `/extract`'s list goes to `failed_results`). Set
+  Anthropic, OpenRouter, Groq, xAI, Perplexity, Replicate, Hugging Face, npm, PyPI, RubyGems,
+  Docker Hub, SendGrid, Resend, DigitalOcean, Heroku, Supabase, PlanetScale, Databricks, Airtable,
+  Notion, Linear, Atlassian, Postman, Shopify, Telegram, Discord, Vault, Doppler, Pulumi, Grafana,
+  New Relic, Sentry and Tavily keys, AWS key IDs (not the secret access key, which has no format to
+  go by), age and other private keys, JWTs and Siftdog's own keys.
+- **Disguised ones too**: under up to four layers of percent-, base64-, base32- or hex-encoding,
+  gzip or numbered characters (`&#103;`, `\u0067`), broken up by line breaks or invisible
+  characters, in full-width letters, split over the labels of a hostname, cut in pieces with `/`,
+  `.`, `-`, spaces or `&b=`, written backwards, and in ROT13. One that was cut in pieces is
+  found most of the time, not always, and then the hash in the audit record can be of the secret and
+  some text after it.
+- **What happens**: the request gets `403` (a URL in `/extract`'s list goes to `failed_results`). Set
   `leak_checks = "record"` in the [policy](#per-key-policy) to let an agent through and only record
   it.
 - **So are keys you made up** for `API_KEYS` or a policy's `key`, as `api-key`, if they have at
-  least 8 characters. One under 20 is found under one layer of encoding, not three. One you gave as
+  least 8 characters. One under 20 is found under one layer of encoding, not four, and one cut in
+  pieces, backwards or in ROT13 isn't found at all. One you gave as
   `key_sha256` isn't found, since Siftdog doesn't know it. Keys from `siftdog keys` have none of
   these limits.
 - **Text over 16,384 characters is refused too**, as too long to check.
