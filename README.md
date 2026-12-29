@@ -172,6 +172,15 @@ ends, the network and the key are removed, and `siftdog run` exits with the agen
   `[default]` rules. It stops working after 24 hours even if the agent is still running: give a
   longer run more with `--expires 7d`. To run as an agent with rules of its own, set
   `SIFTDOG_KEY` to that agent's key before `siftdog run`: it's used as it is, and none is made.
+- **Claude Code**: put this in the workspace as `.mcp.json` and start it with
+  `claude --mcp-config /workspace/.mcp.json`. Claude Code fills in the two variables itself:
+
+  ```json
+  {"mcpServers": {"siftdog": {"type": "http", "url": "${SIFTDOG_URL}/mcp",
+    "headers": {"Authorization": "Bearer ${SIFTDOG_KEY}"}}}}
+  ```
+
+  Its model calls need a way out too: a relay to your model's API, named with `--connect` (below).
 - **What it sees of yours**: the `--workspace` folder, at `/workspace`, and the variables you
   name with `-e NAME` or `-e NAME=VALUE`. Nothing else: not your home folder, not Docker's socket.
 - **How it's locked down**: no Linux capabilities, no new privileges, a read-only image (the
@@ -593,9 +602,9 @@ docker compose up searxng -d    # uncomment its `ports:` in docker-compose.yml f
 
 ## API
 
-All endpoints take JSON `POST` bodies and an `Authorization: Bearer <key>` header (a legacy
-`api_key` body field is also accepted). With no keys configured, auth is off, which the server
-allows only on localhost (or with `ALLOW_NO_AUTH=true`).
+All endpoints but `/key` take JSON `POST` bodies, and all take an `Authorization: Bearer <key>`
+header (a legacy `api_key` body field is also accepted). With no keys configured, auth is off,
+which the server allows only on localhost (or with `ALLOW_NO_AUTH=true`).
 
 | Endpoint   | Purpose | Key parameters |
 |------------|---------|----------------|
@@ -603,6 +612,7 @@ allows only on localhost (or with `ALLOW_NO_AUTH=true`).
 | `/extract` | Clean content from up to 20 URLs | `urls`, `extract_depth`, `format` (`markdown`/`text`), `include_images`, `render_js` |
 | `/crawl`   | Crawl a site and return page content | `url`, `max_depth`, `max_breadth`, `limit`, `select_paths`, `exclude_paths`, `select_domains`, `exclude_domains`, `allow_external`, `format`, `render_js` |
 | `/map`     | List a site's URLs without content | same traversal parameters as `/crawl` |
+| `GET /key` | Whether your key is accepted, and as which agent: `{"agent": "claude-code", "key_id": "..."}`. Searches and fetches nothing, and counts towards no limit | none |
 
 `/extract` returns a page's main content. Where little of a page looks like an article, as on lists,
 profiles and landing pages, that is all of its text but the header, menus, footer and comments. Reader
@@ -740,7 +750,8 @@ URLs given to `/extract`, `/crawl` and `/map`.
   `.`, `-`, spaces or `&b=`, written backwards, and in ROT13. One that was cut in pieces is
   found most of the time, not always, and then the hash in the audit record can be of the secret and
   some text after it.
-- **What happens**: the request gets `403` (a URL in `/extract`'s list goes to `failed_results`). Set
+- **What happens**: the request gets `403` (a URL in `/extract`'s list goes to `failed_results`, and
+  the audit record's `outcome` is `blocked`). Set
   `leak_checks = "record"` in the [policy](#per-key-policy) to let an agent through and only record
   it.
 - **So are keys you made up** for `API_KEYS` or a policy's `key`, as `api-key`, if they have at
@@ -815,9 +826,15 @@ is on by default and writes to stdout; set `AUDIT_LOG` to a file path to write t
 - Search records include the query and the effective `include_domains` / `exclude_domains`;
   set `AUDIT_LOG_QUERIES=false` to leave query text out. `failed_engines` lists SearXNG's engines
   that failed while others answered.
+- `outcome: "blocked"` with status `200` is an `/extract` in which the [leak check](#leak-checks)
+  stopped a URL: the caller got its answer, with that URL among `failed_results`, and `leaks` says
+  what was found. The other URLs in the request, if any, were read.
 - Refused requests are recorded too: `outcome: "refused"` with the status (`401`, `403`,
   `429`) and reason. Requests with a missing or invalid key are logged with `key: null`; with
   an expired key, `key` and `key_id` name it.
+- `key.check` is a caller asking whether its key is accepted (`GET /key`). Nothing was searched
+  or fetched. [`siftdog run`](#or-start-the-agent-with-one-command) asks once before it starts an
+  agent, so each run begins with one.
 - Keys themselves are recorded, never their secrets: a `keys.loaded` line when the server starts
   (`required`, and `keys`: each key's name, `source`, and `key_id` and `expires` where they
   apply), and a `keys.changed` line when keys are made, rotated or revoked while it runs
