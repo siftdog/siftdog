@@ -145,6 +145,7 @@ links). Put a gateway in between that refuses those, like the demo's
 
 [docs/sandboxes.md](docs/sandboxes.md) closes the network for Claude Code on your own computer,
 Docker Sandboxes, E2B, Vercel Sandbox, Cloudflare and the GitHub Copilot agent.
+[docs/agentcore.md](docs/agentcore.md) does it for agents on Amazon Bedrock AgentCore.
 
 ### Only add the tools
 

@@ -150,6 +150,13 @@ container.start({ image, enableInternet: false });
 The container must trust `/etc/cloudflare/certs/cloudflare-containers-ca.crt`. Docs:
 [outbound traffic](https://developers.cloudflare.com/containers/configuration/outbound-traffic/).
 
+## Amazon Bedrock AgentCore
+
+By default an AgentCore Runtime can reach the whole internet. [agentcore.md](agentcore.md) puts it in
+a VPC with no internet, where Siftdog is the only way to the web, with a CloudFormation template and
+a check to run from inside. Docs:
+[VPC mode](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/agentcore-vpc.html).
+
 ## GitHub Copilot cloud agent
 
 1. Settings → Copilot → Internet access: turn the recommended allowlist off, keep the firewall on,
