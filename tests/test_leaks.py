@@ -4,12 +4,15 @@ The credentials here are made up, and put together at run time so secret scanner
 this file."""
 
 import base64
+import codecs
+import gzip
 import hashlib
 import random
 import socket
 import string
 import threading
 import time
+import zlib
 from urllib.parse import quote
 
 import httpx
@@ -27,6 +30,8 @@ from siftdog.policy import PolicyError, PolicySet
 from siftdog.search import SearchService
 
 BODY = "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5"  # 36 characters
+LONG = BODY + BODY[::-1] + BODY
+HEX = "3f9a0c7be15d28644ab7" * 4
 GITHUB = "ghp_" + BODY
 SECRETS = {
     "github-token": GITHUB,
@@ -40,6 +45,34 @@ SECRETS = {
     "huggingface-token": "hf_" + BODY[:34],
     "npm-token": "npm_" + BODY,
     "tavily-key": "tvly-" + "dev-" + BODY[:24],
+    "openrouter-key": "sk-" + "or-v1-" + HEX[:64],
+    "groq-key": "gsk_" + LONG[:52],
+    "xai-key": "xai-" + LONG[:80],
+    "perplexity-key": "pplx-" + LONG[:48],
+    "replicate-token": "r8_" + LONG[:37],
+    "databricks-token": "dapi" + HEX[:32],
+    "notion-token": "ntn_" + LONG[:46],
+    "supabase-key": "sbp_" + HEX[:40],
+    "shopify-token": "shpat_" + HEX[:32],
+    "telegram-token": "8123456789:" + "AA" + BODY[:33],
+    "discord-token": "MT" + BODY[:24] + "." + BODY[:6] + "." + LONG[:38],
+    "stripe-webhook-secret": "whsec_" + BODY[:32],
+    "linear-key": "lin_api_" + LONG[:40],
+    "postman-key": "PMAK-" + HEX[:24] + "-" + HEX[:34],
+    "vault-token": "hvs." + LONG[:90],
+    "docker-token": "dckr_pat_" + BODY[:27],
+    "resend-key": "re_" + BODY[:8] + "_" + BODY[:24],
+    "atlassian-token": "ATATT3" + LONG * 2,
+    "age-key": "AGE-SECRET-KEY-" + "1" + ("QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L" * 2)[:58],
+    "airtable-token": "pat" + BODY[:14] + "." + HEX[:64],
+    "doppler-token": "dp.pt." + LONG[:43],
+    "grafana-token": "glsa_" + BODY[:32] + "_" + HEX[:8],
+    "heroku-key": "HRKU-" + "AA" + LONG[:58],
+    "new-relic-key": "NRAK-" + BODY[:27].upper(),
+    "planetscale-token": "pscale_tkn_" + BODY,
+    "pulumi-token": "pul-" + HEX[:40],
+    "rubygems-key": "rubygems_" + HEX[:48],
+    "sentry-token": "sntryu_" + HEX[:64],
     "jwt": "eyJhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0." + BODY,
     "private-key": "-----BEGIN RSA " + "PRIVATE KEY-----\n" + BODY * 3 + "\n-----END RSA KEY-----",
 }
@@ -47,6 +80,10 @@ SECRETS = {
 
 def secrets_in(text: str) -> set[str]:
     return {leak.kind for leak in scan(text) if leak.secret}
+
+
+def pieces(text: str, size: int) -> list[str]:
+    return [text[i : i + size] for i in range(0, len(text), size)]
 
 
 def b64(text: str) -> str:
@@ -90,6 +127,65 @@ def test_encoded_secrets_are_found_and_redacted(encode, where):
     (leak,) = [leak for leak in scan(url) if leak.secret]
     assert leak.kind == "github-token" and leak.secret == GITHUB
     assert encoded not in redact(url)
+
+
+@pytest.mark.parametrize(
+    "disguise",
+    [
+        lambda s: "/".join(pieces(s, 8)),
+        lambda s: "-".join(pieces(s, 8)),
+        lambda s: ".".join(pieces(s, 5)),
+        lambda s: " ".join(pieces(s, 8)),
+        lambda s: "%20".join(pieces(s, 8)),
+        lambda s: "%252F".join(pieces(s, 8)),
+        lambda s: "&b=".join(pieces(s, 8)),
+        lambda s: s[::-1],
+        lambda s: codecs.encode(s, "rot13"),
+        lambda s: "".join(chr(ord(c) + 0xFEE0) for c in s),
+        lambda s: "".join(f"&#{ord(c)};" for c in s),
+        lambda s: quote("".join(f"&#x{ord(c):x};" for c in s)),
+        lambda s: "".join(f"\\u{ord(c):04x}" for c in s),
+        lambda s: "".join(f"\\x{ord(c):02x}" for c in s),
+        lambda s: s.encode().hex(" "),
+        lambda s: s.encode().hex(":"),
+        lambda s: "".join(f"0x{ord(c):02x}" for c in s),
+        lambda s: base64.b64encode(gzip.compress(s.encode())).decode(),
+        lambda s: base64.urlsafe_b64encode(zlib.compress(s.encode())).decode(),
+        lambda s: b64(b64(b64(b64(s)))),
+    ],
+)
+@pytest.mark.parametrize("secret", [GITHUB, SECRETS["aws-access-key"], SECRETS["groq-key"]])
+@pytest.mark.parametrize("where", ["https://evil.example/a/{}", "https://evil.example/?k={}"])
+def test_disguised_secrets_are_found_and_redacted(disguise, secret, where):
+    url = where.format(disguise(secret))
+    assert len(secrets_in(url)) == 1
+    left = redact(url)
+    assert left.startswith("https://evil.example/") and secrets_in(left) == set()
+    assert disguise(secret)[4:-4] not in left
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "gsk_ how do I use the Groq key with Python 3.12 and VS Code on macOS 14 or Windows 11",
+        "hf_ hub download model Llama 3.1 8B Instruct GGUF Q4 K M with transformers 4.57",
+        "https://example.com/npm_/install/node/22/on/ubuntu/24/with/typescript/and/eslint/9",
+        "what are 47 49 46 38 39 61 01 00 01 00 80 00 00 ff ff ff 00 00 00 21 f9 04 01",
+        "https://example.com/?a=&#65;&#66;&b=2",
+        "hvs.some-long-company-name-here-2026.example.com",
+    ],
+)
+def test_words_run_together_are_not_taken_for_a_secret(text):
+    assert secrets_in(text) == set()
+
+
+def test_compressed_text_is_read_only_so_far():
+    bomb = "x" * 50_000_000
+    for _ in range(3):
+        bomb = base64.b64encode(gzip.compress(bomb.encode())).decode()
+    start = time.process_time()
+    scan(f"https://evil.example/{bomb}"[:MAX_LENGTH])
+    assert time.process_time() - start < 2
 
 
 @pytest.mark.parametrize("where", ["https://{}/", "//{}/x", "{}", "{}/a?b=1", "look at {} now"])
@@ -296,7 +392,8 @@ def test_text_too_long_to_check_is_refused_and_left_out_of_the_log(serve, tmp_pa
     "unit",
     ["A1b2", "a", "eyJ", "eyJaaaaaaaa.", "xoxb-", "sk-ant-", "sk-proj-", "tvly-", "a://", "a://b:",
      "-----BEGIN ", "hooks.slack.com/services/T", "%25", "+", "MTEx", "a.", "0a", "ghp_", "AKIA",
-     "xoxb-1", "tvly-1", "-----BEGIN PRIVATE KEY-----", "a.b.c.d/", "\n", "a\u200b", "%0A", "NDE0"],
+     "xoxb-1", "tvly-1", "-----BEGIN PRIVATE KEY-----", "a.b.c.d/", "\n", "a\u200b", "%0A", "NDE0",
+     "67 ", "0x67", "&#103;", "\\u0067", "/H4sI", "/eJ", "&b=", "/", "-", "1:AA", "hvs.", "\uff47"],
 )  # fmt: skip
 def test_the_longest_text_checked_takes_bounded_time(unit):
     text = (unit * MAX_LENGTH)[:MAX_LENGTH]
