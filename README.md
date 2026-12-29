@@ -169,18 +169,24 @@ ends, the network and the key are removed, and `siftdog run` exits with the agen
 - **What the agent gets**: `SIFTDOG_URL` and `SIFTDOG_KEY`, for the REST API or MCP at
   `$SIFTDOG_URL/mcp` (if Siftdog wasn't started from its Compose file, `siftdog run` says which
   `MCP_ALLOWED_HOSTS` that needs). The key is named `run-docker-<id>` in the audit log and gets the policy's
-  `[default]` rules. To run as an agent with rules of its own, set `SIFTDOG_KEY` to that agent's
-  key before `siftdog run`: it's used as it is, and none is made.
+  `[default]` rules. It stops working after 24 hours even if the agent is still running: give a
+  longer run more with `--expires 7d`. To run as an agent with rules of its own, set
+  `SIFTDOG_KEY` to that agent's key before `siftdog run`: it's used as it is, and none is made.
 - **What it sees of yours**: the `--workspace` folder, at `/workspace`, and the variables you
   name with `-e NAME` or `-e NAME=VALUE`. Nothing else: not your home folder, not Docker's socket.
 - **How it's locked down**: no Linux capabilities, no new privileges, a read-only image (the
-  workspace, `/tmp` and its home are writable), 2 GB of memory and 512 processes, running as your
-  user and not the image's. `--writable`, `--user`, `--memory` and `--pids` change these.
+  workspace, `/tmp` and an empty home at `/home/agent` are writable), 2 GB of memory and 512
+  processes, running as your user and not the image's. `--writable`, `--user`, `--memory` and
+  `--pids` change these.
 - **A second door, if the agent needs one**: `--connect <container>` lets the agent reach another
   container of yours by name, such as a
   [relay to your model's API](examples/only-door/model_relay.py). The agent can then reach
   whatever that container can.
 - **`--check-only`** makes the network, tries the ways out and stops.
+- **Leave Siftdog's container as it is while an agent runs.** The agent has that container's
+  address: one made anew (`docker compose up -d` after a change) isn't on the run's network, and
+  the agent loses its way to the web until you start it again. If Siftdog listens on a port
+  other than 8000, name it with `--siftdog-port`.
 
 This closes the agent's network. It isn't a jail for hostile code: a container shares your
 machine's kernel, and a flaw there or in Docker can let code out. On Linux,

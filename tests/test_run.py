@@ -7,6 +7,7 @@ has the runsc runtime)."""
 import ast
 import json
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -28,11 +29,19 @@ class FakeDocker(run.Docker):
         self.version, self.runtimes, self.check, self.env = version, runtimes, check, list(env)
         self.agent = agent
         self.calls: list[list[str]] = []
-        self.envs: list[dict] = []
+        self.files: list[Path] = []
+        self.agent_command: list[str] = []
+        self.agent_env: dict[str, str] = {}
 
-    def __call__(self, *args, env=None, check=True):
+    def env_of(self, args) -> dict[str, str]:
+        """What the command's --env-file holds, read now: the run removes it afterwards."""
+        file = Path(args[args.index("--env-file") + 1])
+        self.files.append(file)
+        assert file.stat().st_mode & 0o777 == 0o600 or os.name == "nt"
+        return dict(line.split("=", 1) for line in file.read_text().splitlines())
+
+    def __call__(self, *args, check=True):
         self.calls.append(list(args))
-        self.envs.append(env or {})
         out = ""
         if args[0] == "version":
             out = self.version
@@ -65,12 +74,15 @@ class FakeDocker(run.Docker):
         elif args[:2] == ("exec", "siftdog-api-1") and args[3:5] == ("keys", "create"):
             out = KEY + "\n"
         elif args[0] == "run":
+            self.check_env = self.env_of(args)
             out = json.dumps(self.check) if isinstance(self.check, dict) else self.check
         return subprocess.CompletedProcess(args, 0, out, "")
 
-    def attached(self, *args, env, container):
+    def attached(self, *args, container):
         self.calls.append(list(args))
-        self.agent_command, self.agent_env = list(args), env
+        self.agent_command, self.agent_env = list(args), self.env_of(args)
+        if isinstance(self.agent, BaseException):
+            raise self.agent
         return self.agent
 
     def made(self, *start: str) -> list[list[str]]:
@@ -115,14 +127,16 @@ def test_the_agent_is_on_that_network_only_and_locked_down():
 
 
 def test_the_key_is_never_on_a_command_line(capsys):
-    """Other users of the machine can read command lines: the key goes in the environment."""
+    """Other users of the machine can read command lines: values go in a file only this user
+    can read, which is removed with the run."""
     docker = FakeDocker()
     closed_run(docker, "-e", "MODEL_KEY=model-secret")
     assert not any(KEY in a or "model-secret" in a for call in docker.calls for a in call)
+    assert docker.files and not any(f.exists() or f.parent.exists() for f in docker.files)
     assert docker.agent_env["SIFTDOG_KEY"] == KEY
     assert docker.agent_env["MODEL_KEY"] == "model-secret"
     assert docker.agent_env["SIFTDOG_URL"] == "http://siftdog:8000"
-    assert {"--env=SIFTDOG_KEY", "--env=MODEL_KEY"} <= set(docker.agent_command)
+    assert "MODEL_KEY" not in docker.check_env  # the check gets Siftdog's two, not yours
     assert KEY not in "".join(capsys.readouterr())
 
 
@@ -163,6 +177,77 @@ def test_everything_the_run_made_is_removed_whatever_happened():
         assert revoke[-1].startswith("run-docker-")
         assert docker.made("network", "disconnect")[0][-2:] == [network, "siftdog-api-1"]
         assert docker.made("network", "rm") == [["network", "rm", network]]
+
+
+def test_the_agents_variables_do_not_reach_the_docker_command(monkeypatch):
+    """`docker` reads PATH, DOCKER_HOST and others itself: the agent's values for them must not
+    send the agent to another daemon, where the checked network isn't."""
+    seen = []
+
+    def popen(command, **kwargs):
+        seen.append(kwargs)
+        raise KeyboardInterrupt  # far enough
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    docker = FakeDocker()
+    docker.attached = lambda *args, container: run.Docker.attached(
+        docker, *args, container=container
+    )
+    closed_run(docker, "-e", "DOCKER_HOST=tcp://elsewhere:2375", "-e", "PATH=/nowhere")
+    assert seen == [{}]  # this process's environment, unchanged
+    assert os.environ.get("DOCKER_HOST") != "tcp://elsewhere:2375"
+
+
+def test_a_value_docker_cannot_pass_on_whole_is_refused(capsys):
+    docker = FakeDocker()
+    assert closed_run(docker, "-e", "NOTE=two\nlines") == 2
+    assert not docker.agent_command
+    assert "line break" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("signal_name", ["SIGTERM", "SIGHUP"])
+def test_a_signal_before_the_agent_starts_still_removes_what_was_made(signal_name, capsys):
+    if not hasattr(signal, signal_name):
+        pytest.skip("not on this system")
+
+    class Killed(FakeDocker):
+        def __call__(self, *args, check=True):
+            if args[0] == "run":  # while the check runs
+                signal.raise_signal(getattr(signal, signal_name))
+            return super().__call__(*args, check=check)
+
+    docker = Killed()
+    assert closed_run(docker) == 130
+    assert docker.made("network", "rm") and docker.made("exec", "siftdog-api-1", "siftdog", "keys")
+    assert len(docker.made("exec")) == 2  # made, and revoked
+    assert not docker.agent_command
+
+
+@pytest.mark.parametrize("during", [("network", "create"), ("network", "connect"), ("exec",)])
+def test_a_signal_while_something_is_being_made_still_removes_it(during):
+    """Docker may have made it by the time the signal lands, so it's noted before it's asked."""
+
+    class Killed(FakeDocker):
+        def __call__(self, *args, check=True):
+            done = super().__call__(*args, check=check)
+            if args[: len(during)] == during and len(self.made(*during)) == 1:
+                raise KeyboardInterrupt
+            return done
+
+    docker = Killed()
+    assert closed_run(docker) == 130
+    network = docker.made("network", "create")[0][-1]
+    assert docker.made("network", "rm") == [["network", "rm", network]]
+    if during != ("network", "create"):
+        assert docker.made("network", "disconnect")
+    if during == ("exec",):
+        assert docker.made("exec")[-1][3:5] == ["keys", "revoke"]
+
+
+def test_an_interrupted_agent_is_given_time_then_what_was_made_is_removed():
+    docker = FakeDocker(agent=KeyboardInterrupt())
+    assert closed_run(docker) == 130
+    assert docker.made("network", "rm") and len(docker.made("exec")) == 2
 
 
 def test_the_agents_exit_code_is_the_runs():
@@ -211,6 +296,34 @@ def test_the_name_for_siftdog_is_one_its_mcp_endpoint_answers_to(capsys):
     assert "MCP_ALLOWED_HOSTS=siftdog:*" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("allowed", ["192.168.1.20:*", "localhost:*", "[::1]:*", "*:*", "api"])
+def test_an_address_or_localhost_is_not_taken_as_siftdogs_name(allowed):
+    """A hosts-file line can't point an address anywhere, and localhost is the agent itself."""
+    docker = FakeDocker(env=[f"MCP_ALLOWED_HOSTS={allowed}"])
+    assert closed_run(docker) == 0
+    assert docker.agent_env["SIFTDOG_URL"] == "http://siftdog:8000"
+
+
+def test_siftdog_on_another_port():
+    docker = FakeDocker()
+    closed_run(docker, "--siftdog-port", "9000")
+    assert docker.agent_env["SIFTDOG_URL"] == docker.check_env["SIFTDOG_URL"]
+    assert docker.agent_env["SIFTDOG_URL"] == "http://siftdog:9000"
+
+
+@pytest.mark.parametrize(
+    ("results", "says"),
+    [
+        (CLOSED | {"siftdog": None, "key": None}, "--siftdog-port"),
+        (CLOSED | {"key": None}, "refused the key made for this run"),
+        (CLOSED | {"dns": "answered", "key": None}, "a way out besides Siftdog"),
+    ],
+)
+def test_the_refusal_says_what_was_wrong(results, says, capsys):
+    assert closed_run(FakeDocker(check=results)) == 2
+    assert says in capsys.readouterr().err
+
+
 def test_a_connected_container_is_reachable_by_name_and_said_to_be(capsys):
     docker = FakeDocker()
     closed_run(docker, "--connect", "model-relay")
@@ -227,12 +340,21 @@ def test_the_workspace_is_the_only_folder_mounted(tmp_path):
     assert agent.count("--volume") == 1
 
 
-@pytest.mark.parametrize("folder", ["/", "~"])
-def test_the_whole_disk_or_home_folder_is_not_a_workspace(folder, capsys):
+@pytest.mark.parametrize("folder", ["/", "~", "~/.."])
+def test_the_home_folder_or_one_that_holds_it_is_not_a_workspace(folder, capsys):
     docker = FakeDocker()
     assert closed_run(docker, "--workspace", folder) == 2
     assert not docker.made("run")
     assert "one project folder" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("user", [None, "image", "1234:1234"])
+def test_the_agent_has_a_home_it_can_write_to_whoever_it_runs_as(user):
+    docker = FakeDocker()
+    closed_run(docker, *(["--user", user] if user else []))
+    agent = docker.agent_command
+    assert "HOME=/home/agent" in agent and "/home/agent:rw,exec,mode=1777" in agent
+    assert ("--user" in agent) == (user != "image" and (user is not None or os.name != "nt"))
 
 
 def test_check_only_starts_no_agent():
@@ -266,6 +388,39 @@ def test_the_check_is_sent_whole_and_needs_nothing_but_python():
     assert imported <= sys.stdlib_module_names
 
 
+@pytest.mark.parametrize(("status", "accepted"), [(400, True), (200, True), (401, False)])
+def test_the_check_tells_an_accepted_key_from_a_refused_one(status, accepted, monkeypatch):
+    """Siftdog answers a request for no pages 400 with a good key, 401 without. (422 would say
+    nothing: a body that isn't valid is refused before the key is looked at.)"""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    from siftdog import run_check
+
+    bodies = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(status)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(run_check.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(run_check.time, "monotonic", iter(range(0, 1000, 4)).__next__)
+    try:
+        found = run_check.siftdog_key(f"http://127.0.0.1:{server.server_port}", "a-key")
+    finally:
+        server.shutdown()
+    assert bool(found) is accepted
+    assert bodies[0] == {"urls": []}  # valid, so that Siftdog gets as far as the key
+
+
 # With real containers.
 
 SIFTDOG = os.environ.get("SIFTDOG_RUN_TESTS", "")
@@ -289,7 +444,7 @@ raise SystemExit(7)
 """
 
 
-def siftdog_run(*argv: str, weaker: str = "") -> subprocess.CompletedProcess:
+def siftdog_run(*argv: str, weaker: str = "", key: str = "") -> subprocess.CompletedProcess:
     """`siftdog run` in a process of its own; with `weaker`, on a network made that way."""
     program = "import sys; from siftdog import run\n"
     if weaker:
@@ -306,6 +461,7 @@ def siftdog_run(*argv: str, weaker: str = "") -> subprocess.CompletedProcess:
         text=True,
         stdin=subprocess.DEVNULL,
         timeout=180,
+        env={**os.environ, "SIFTDOG_KEY": key} if key else None,
     )
 
 
@@ -358,3 +514,23 @@ def test_real_workspace_is_writable_and_the_image_is_not(tmp_path: Path):
     done = siftdog_run("--workspace", str(tmp_path), "--", "sh", "-c", script)
     assert done.returncode == 0, done.stderr
     assert (tmp_path / "out.txt").read_text() == "from you"
+
+
+@real
+def test_real_key_that_siftdog_does_not_know_stops_the_run():
+    done = siftdog_run("--", "echo", "STARTED", key="siftdog_not_a_key_of_this_server")
+    assert done.returncode == 2, done.stderr
+    assert "STARTED" not in done.stdout
+    assert "WRONG Siftdog takes this run's key: no" in done.stderr
+    assert "refused the key in SIFTDOG_KEY" in done.stderr
+    assert not left_behind()
+
+
+@real
+def test_real_agent_variables_arrive_and_the_run_survives_a_path_of_its_own():
+    done = siftdog_run(
+        "-e", "PATH=/usr/local/bin:/usr/bin:/bin:/agent-only", "-e", "NOTE=a b=c #d",
+        "--", "sh", "-c", 'echo "$PATH|$NOTE"',
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "/usr/local/bin:/usr/bin:/bin:/agent-only|a b=c #d"

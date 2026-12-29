@@ -7,12 +7,17 @@ Docker or, with `--isolation gvisor`, gVisor. Standard library only: it drives t
 command."""
 
 import argparse
+import ipaddress
 import json
 import os
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NoReturn
@@ -63,16 +68,9 @@ class Docker:
 
     command: str = "docker"
 
-    def __call__(
-        self, *args: str, env: dict[str, str] | None = None, check: bool = True
-    ) -> subprocess.CompletedProcess:
+    def __call__(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
         try:
-            done = subprocess.run(
-                [self.command, *args],
-                capture_output=True,
-                text=True,
-                env={**os.environ, **(env or {})},
-            )
+            done = subprocess.run([self.command, *args], capture_output=True, text=True)
         except FileNotFoundError:
             raise Stop(
                 "the `docker` command isn't here. `siftdog run` starts the agent with Docker "
@@ -82,33 +80,51 @@ class Docker:
             raise Stop(f"`docker {' '.join(args[:2])}` failed: {done.stderr.strip()}")
         return done
 
-    def attached(self, *args: str, env: dict[str, str], container: str) -> int:
+    def attached(self, *args: str, container: str) -> int:
         """Run with this terminal, until it ends. Ctrl-C reaches `docker run`, which passes it
-        to the container; SIGTERM is passed on here. An agent that hasn't ended a while after
-        either is removed."""
-        process = subprocess.Popen([self.command, *args], env={**os.environ, **env})
-        signals = [signal.SIGTERM] + ([signal.SIGHUP] if hasattr(signal, "SIGHUP") else [])
-
-        def stop(*_: object) -> None:
-            process.terminate()
-            raise KeyboardInterrupt
-
-        previous = {s: signal.signal(s, stop) for s in signals}
+        to the container, and so does a SIGTERM or SIGHUP sent here (see `interruptible`). An
+        agent that hasn't ended a while after one is removed."""
+        process = subprocess.Popen([self.command, *args])
         try:
-            try:
-                return process.wait()
-            except KeyboardInterrupt:
-                pass
-            for s in signals:  # one is enough: the rest of the stop shouldn't be cut short
-                signal.signal(s, signal.SIG_IGN)
+            return process.wait()
+        except KeyboardInterrupt:
+            process.terminate()
+        with uninterrupted():
             try:
                 return process.wait(timeout=STOP_GRACE)
-            except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            except subprocess.TimeoutExpired:
                 self("rm", "--force", container, check=False)
                 return process.wait()
-        finally:
-            for s, handler in previous.items():
-                signal.signal(s, handler)
+
+
+STOP_SIGNALS = [signal.SIGTERM] + ([signal.SIGHUP] if hasattr(signal, "SIGHUP") else [])
+
+
+@contextmanager
+def interruptible() -> Iterator[None]:
+    """SIGTERM and SIGHUP end the run the way Ctrl-C does, so that what it made is removed."""
+
+    def stop(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    previous = {s: signal.signal(s, stop) for s in STOP_SIGNALS}
+    try:
+        yield
+    finally:
+        for s, handler in previous.items():
+            signal.signal(s, handler)
+
+
+@contextmanager
+def uninterrupted() -> Iterator[None]:
+    """One signal starts the stop; another shouldn't cut the removal short."""
+    signals = [signal.SIGINT, *STOP_SIGNALS]
+    previous = {s: signal.signal(s, signal.SIG_IGN) for s in signals}
+    try:
+        yield
+    finally:
+        for s, handler in previous.items():
+            signal.signal(s, handler)
 
 
 @dataclass
@@ -120,6 +136,7 @@ class Run:
     connected: list[str] = field(default_factory=list)
     key_name: str = ""
     container: str = ""
+    folder: str = ""  # holds the env files, for this user only
 
 
 def parse(argv: list[str]) -> argparse.Namespace:
@@ -160,6 +177,13 @@ def parse(argv: list[str]) -> argparse.Namespace:
         "Compose file",
     )
     parser.add_argument(
+        "--siftdog-port",
+        type=int,
+        default=PORT,
+        metavar="PORT",
+        help=f"the port Siftdog listens on in its container (default {PORT})",
+    )
+    parser.add_argument(
         "--connect",
         action="append",
         default=[],
@@ -171,7 +195,8 @@ def parse(argv: list[str]) -> argparse.Namespace:
         "--user",
         metavar="USER",
         help="who the agent runs as: a name or UID[:GID], or `image` for the image's own user. "
-        "By default you, so files in the workspace stay yours, with a home that the run discards",
+        f"By default you, so files in the workspace stay yours. Its home is {HOME}, empty and "
+        "discarded with the run, whoever it runs as",
     )
     parser.add_argument(
         "--writable",
@@ -186,8 +211,9 @@ def parse(argv: list[str]) -> argparse.Namespace:
         "--expires",
         default="24h",
         metavar="WHEN",
-        help="when the run's key stops working if the run isn't there to revoke it "
-        "(default 24h; see `siftdog keys create --help`)",
+        help="when the run's key stops working, even if the agent is still running: give a run "
+        "that takes longer more (default 24h; see `siftdog keys create --help`). The key is "
+        "revoked when the run ends; this is for a run that was killed before it could",
     )
     parser.add_argument(
         "--check-only",
@@ -268,18 +294,31 @@ def name_for_siftdog(container: dict) -> tuple[str, bool]:
     allowed = [h.strip() for h in env.get("MCP_ALLOWED_HOSTS", "").split(",")]
     for host in allowed:
         name = host.removesuffix(":*")
-        if host.endswith(":*") and name and not set(name) & set("*[]:/"):
+        if host.endswith(":*") and usable_name(name):
             return name, True
     return DEFAULT_NAME, False
+
+
+def usable_name(name: str) -> bool:
+    """Whether a hosts-file line can point `name` at Siftdog: not an address, which no such line
+    redirects, and not localhost, which is the agent's own container."""
+    if not name or set(name) & set("*[]:/") or name.lower() == "localhost":
+        return False
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return True
+    return False
 
 
 def check_workspace(path: str) -> Path:
     folder = Path(path).expanduser().resolve()
     if not folder.is_dir():
         raise Stop(f"--workspace {path}: there's no such folder.")
-    if folder == Path(folder.anchor) or folder == Path.home().resolve():
+    home = Path.home().resolve()
+    if folder == home or folder in home.parents:  # the parents include the root
         raise Stop(
-            f"--workspace {path}: that is everything of yours, keys included. Give the agent "
+            f"--workspace {path}: that holds everything of yours, keys included. Give the agent "
             "one project folder."
         )
     if ":" in str(folder)[2:]:  # past a Windows drive letter
@@ -288,8 +327,7 @@ def check_workspace(path: str) -> Path:
 
 
 def agent_env(pairs: list[str]) -> dict[str, str]:
-    """NAME=VALUE, or NAME with this environment's value. Values go to `docker run` in its
-    environment, never on its command line, where other users of this machine could read them."""
+    """NAME=VALUE, or NAME with this environment's value."""
     env = {}
     for pair in pairs:
         name, equals, value = pair.partition("=")
@@ -301,6 +339,22 @@ def agent_env(pairs: list[str]) -> dict[str, str]:
             value = os.environ[name]
         env[name] = value
     return env
+
+
+def env_file(run: Run, name: str, env: dict[str, str]) -> str:
+    """A file for `docker run --env-file`, readable by this user only. Values never go on a
+    command line, where other users of this machine could read them, nor into the environment of
+    the `docker` command, which reads some variables itself (PATH, DOCKER_HOST, ...)."""
+    for variable, value in env.items():
+        if "\n" in value or "\r" in value:
+            raise Stop(f"the value of {variable} has a line break, which Docker can't pass on.")
+    if not run.folder:
+        run.folder = tempfile.mkdtemp(prefix="siftdog-run-")  # mode 700
+    path = Path(run.folder) / name
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as f:
+        f.writelines(f"{variable}={value}\n" for variable, value in env.items())
+    return str(path)
 
 
 def locked_down(args: argparse.Namespace) -> list[str]:
@@ -315,14 +369,14 @@ def locked_down(args: argparse.Namespace) -> list[str]:
 
 
 def user_args(user: str | None) -> list[str]:
-    if user == "image":
-        return []
-    if user is None:
-        if not hasattr(os, "getuid"):  # Windows: Docker Desktop maps the files itself
-            return []
+    """Who the agent runs as, and a home it can write to whoever that is: in memory, counted
+    in --memory, gone with the container."""
+    home = ["--env", f"HOME={HOME}", "--tmpfs", f"{HOME}:rw,exec,mode=1777"]
+    if user is None and hasattr(os, "getuid"):  # not on Windows: Docker Desktop maps the files
         user = f"{os.getuid()}:{os.getgid()}"
-    # A home for any UID, in memory: counted in --memory, gone with the container.
-    return ["--user", user, "--env", f"HOME={HOME}", "--tmpfs", f"{HOME}:rw,exec,mode=1777"]
+    if user is None or user == "image":
+        return home
+    return ["--user", user, *home]
 
 
 def network_addresses(docker: Docker, run: Run) -> tuple[dict[str, str], list[str]]:
@@ -349,6 +403,7 @@ def network_addresses(docker: Docker, run: Run) -> tuple[dict[str, str], list[st
 
 def make_network(docker: Docker, run: Run) -> None:
     name = f"siftdog-run-{run.id}"
+    run.network = name  # noted first, here and below: an interruption midway still removes it
     docker(
         "network",
         "create",
@@ -359,21 +414,20 @@ def make_network(docker: Docker, run: Run) -> None:
         f"--label=siftdog.run={run.id}",
         name,
     )
-    run.network = name
 
 
 def connect(docker: Docker, run: Run, container: str) -> None:
-    docker("network", "connect", run.network, container)
     run.connected.append(container)
+    docker("network", "connect", run.network, container)
 
 
 def make_key(docker: Docker, run: Run, siftdog: str, isolation: str, expires: str) -> str:
     name = f"run-{isolation}-{run.id}"
+    run.key_name = name
     done = docker("exec", siftdog, "siftdog", "keys", "create", name, "--expires", expires)
     key = done.stdout.strip()
     if not key:
         raise Stop(f"Siftdog made no key: {done.stderr.strip()}")
-    run.key_name = name
     return key
 
 
@@ -398,6 +452,27 @@ def report(results: dict[str, str | None]) -> bool:
     return closed
 
 
+def not_started(results: dict[str, str | None], url: str, own_key: bool) -> str:
+    """Why the agent wasn't started, and what to do about it."""
+    if any(results.get(name) or name not in results for name in WAYS_OUT):
+        return (
+            "not started: the agent would have had a way out besides Siftdog. This is a bug in "
+            "`siftdog run` or something unusual in this Docker: please tell us what the lines "
+            "above say, at https://github.com/siftdog/siftdog/issues"
+        )
+    if not results.get("siftdog"):
+        return (
+            f"not started: nothing answered at {url} from inside the closed network. If Siftdog "
+            "listens on another port in its container, name it with --siftdog-port; it must "
+            "listen on every address (--host 0.0.0.0), as the Docker image does."
+        )
+    whose = "the key in SIFTDOG_KEY here" if own_key else "the key made for this run"
+    return (
+        f"not started: Siftdog refused {whose}. It may have expired or been revoked, or be "
+        "another Siftdog's."
+    )
+
+
 def cleanup(docker: Docker, run: Run, siftdog: str) -> None:
     """Remove what the run made. Each step on its own: one failing doesn't leave the rest."""
     left = []
@@ -405,12 +480,16 @@ def cleanup(docker: Docker, run: Run, siftdog: str) -> None:
         docker("rm", "--force", run.container, check=False)
     if run.key_name:
         done = docker("exec", siftdog, "siftdog", "keys", "revoke", run.key_name, check=False)
-        if done.returncode:
+        if done.returncode and "has no key" not in done.stderr:  # that: it was never made
             left.append(f"the key {run.key_name} (`siftdog keys revoke {run.key_name}`)")
     for container in run.connected:
         docker("network", "disconnect", "--force", run.network, container, check=False)
-    if run.network and docker("network", "rm", run.network, check=False).returncode:
-        left.append(f"the network {run.network} (`docker network rm {run.network}`)")
+    if run.network:
+        done = docker("network", "rm", run.network, check=False)
+        if done.returncode and "not found" not in done.stderr:
+            left.append(f"the network {run.network} (`docker network rm {run.network}`)")
+    if run.folder:
+        shutil.rmtree(run.folder, ignore_errors=True)
     if left:
         say(f"couldn't remove {' or '.join(left)}.")
 
@@ -441,7 +520,8 @@ def closed_run(args: argparse.Namespace, docker: Docker) -> int:
         network = ["--network", run.network]
         network += [f"--add-host={host}:{address}" for host, address in names.items()]
         key = own_key or make_key(docker, run, siftdog, args.isolation, args.expires)
-        secrets_env = {"SIFTDOG_URL": f"http://{name}:{PORT}", "SIFTDOG_KEY": key}
+        url = f"http://{name}:{args.siftdog_port}"
+        secrets_env = {"SIFTDOG_URL": url, "SIFTDOG_KEY": key}
 
         with_what = "gVisor (preview)" if runtime else "Docker"
         say(f"closed network {run.network}, isolated with {with_what}. Trying the ways out:")
@@ -453,15 +533,13 @@ def closed_run(args: argparse.Namespace, docker: Docker) -> int:
             *locked_down(args),
             "--read-only",
             "--tmpfs=/tmp",
-            "--env=SIFTDOG_URL",
-            "--env=SIFTDOG_KEY",
-            "--env=SIFTDOG_CHECK_HOSTS",
+            "--env-file",
+            env_file(run, "check.env", {**secrets_env, "SIFTDOG_CHECK_HOSTS": ",".join(hosts)}),
             "--entrypoint=python",
             container["Image"],  # Siftdog's own image: it has Python, whatever the agent's has
             "-I",
             "-c",
             check_source(),
-            env={**secrets_env, "SIFTDOG_CHECK_HOSTS": ",".join(hosts)},
             check=False,
         )
         try:
@@ -471,16 +549,12 @@ def closed_run(args: argparse.Namespace, docker: Docker) -> int:
                 f"the check couldn't run, so nothing was started: {done.stderr.strip()}"
             ) from None
         if not report(results):
-            raise Stop(
-                "not started. The agent would have had a way out besides Siftdog, or no way to "
-                "Siftdog. If this is a bug in `siftdog run`, tell us: "
-                "https://github.com/siftdog/siftdog/issues"
-            )
+            raise Stop(not_started(results, url, bool(own_key)))
         for other in args.connect:
             say(f"also within reach, because you connected it: {other}")
         if not mcp:
             say(
-                f"note: MCP at http://{name}:{PORT}/mcp answers 421 until Siftdog has "
+                f"note: MCP at {url}/mcp answers 421 until Siftdog has "
                 f"MCP_ALLOWED_HOSTS={name}:*. The REST API works."
             )
         if args.check_only:
@@ -499,20 +573,23 @@ def closed_run(args: argparse.Namespace, docker: Docker) -> int:
         command += user_args(args.user)
         if workspace:
             command += ["--volume", f"{workspace}:{WORKSPACE}", "--workdir", WORKSPACE]
-        command += [f"--env={variable}" for variable in [*secrets_env, *env]]
+        command += ["--env-file", env_file(run, "agent.env", {**env, **secrets_env})]
         say(f"starting {args.image}")
-        return docker.attached(
-            *command, args.image, *args.command, env={**secrets_env, **env}, container=run.container
-        )
+        return docker.attached(*command, args.image, *args.command, container=run.container)
     finally:
-        cleanup(docker, run, siftdog)
+        with uninterrupted():
+            cleanup(docker, run, siftdog)
 
 
 def main(argv: list[str], docker: Docker | None = None) -> NoReturn:
     args = parse(argv)
     try:
-        code = closed_run(args, docker or Docker())
+        with interruptible():
+            code = closed_run(args, docker or Docker())
     except Stop as e:
         say(str(e))
         code = 2
+    except KeyboardInterrupt:
+        say("interrupted before the agent started; what the run made was removed.")
+        code = 130
     raise SystemExit(code)

@@ -74,11 +74,12 @@ def siftdog_health(url: str) -> str | None:
 
 
 def siftdog_key(url: str, key: str) -> str | None:
-    """An empty request with the key: refused as invalid once the key is known, as unauthorized
-    until then. A server takes up to a second to see a new key."""
+    """A request for no pages, with the key: answered 400 once the key is known, 401 until
+    then. (A body that isn't valid is answered 422 before the key is looked at, whatever the
+    key.) A server takes up to a second to see a new key."""
     request = urllib.request.Request(
         f"{url}/extract",
-        data=b"{}",
+        data=b'{"urls": []}',
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
     )
     until = time.monotonic() + 6
@@ -90,7 +91,7 @@ def siftdog_key(url: str, key: str) -> str | None:
             status = e.code
         except OSError:
             status = None
-        if status is not None and status not in (401, 403):
+        if status in (200, 400):
             return "the key was accepted"
         if time.monotonic() > until:
             return None
