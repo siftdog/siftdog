@@ -4,9 +4,9 @@ Run your agent on [Amazon Bedrock AgentCore Runtime](https://docs.aws.amazon.com
 in a network with no way to the internet, and let it reach Siftdog, which searches and reads pages
 for it under your rules.
 
-> Tried on AWS in `us-east-1` on 28 December 2026, with one small agent: `check.py` found no way out
-> but Siftdog, and did find the ways out of the same agent in `PUBLIC` mode. Other Regions and the
-> [other ways](#other-ways-on-aws) are from AWS's documentation, not tried.
+> Tried on AWS in `us-east-1` on 28 and 29 December 2026, with one small agent: `check.py` found
+> no way out but Siftdog, and did find the ways out of the same agent in `PUBLIC` mode. Other
+> Regions and the [other ways](#other-ways-on-aws) are from AWS's documentation, not tried.
 
 ```
 agent on AgentCore  ──►  Siftdog, in a second VPC  ──►  the web
@@ -158,13 +158,12 @@ an answer from Siftdog and, in `us-east-1`, no S3 bucket but ECR's.
   Every permission and endpoint you add is something a hijacked agent can use, S3 and Lambda
   above all.
 - **Requests signed with someone else's AWS keys.** The endpoint policies limit what a request
-  can reach: your image, your log groups, your models, ECR's layer bucket. Except at the model's
-  endpoint, they don't limit whose credentials sign it. An agent that was handed another
-  account's keys could make a request the endpoint lets through or refuses, such as
-  `ecr:GetAuthorizationToken`, and that account's own CloudTrail may record it, with whatever the
-  agent put in the request's name or headers. We haven't tried this on AWS. A condition on
-  `aws:PrincipalAccount` would close it for ECR and the logs, but not for the layer bucket, which
-  ECR's own links sign; we left it out because the template was tested without it.
+  can reach: your image, your log groups, your models, ECR's layer bucket. For ECR, the logs and
+  the models they also take only your own account's credentials (`aws:PrincipalAccount`). The
+  layer bucket can't have that condition, because ECR's own links sign those requests. A refused
+  request may still be recorded in the other account's CloudTrail, with whatever the agent put in
+  its name or headers. We checked that the agent works with this condition, not that another
+  account's keys are refused: we had none to try.
 - **AgentCore's other tools.** Browser and Code Interpreter run in networks of their own, not in
   this one. The agent can't reach them from here. If you add an endpoint for them, or call them
   from outside, close their networks too.
