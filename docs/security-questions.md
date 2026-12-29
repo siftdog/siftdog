@@ -42,7 +42,7 @@ server refuses every request until a key exists.
 the server edits its policy file and runs its commands.
 
 **Can access be limited per agent?** Yes: domains, endpoints, rate limits, crawl size and leak
-checks, per key. See [Per-key policy](../README.md#per-key-policy).
+checks, per key. See [Per-key policy](reference.md#per-key-policy).
 
 **Are administrative actions logged?** Keys being made, rotated, revoked or expiring are in the
 audit log. Policy edits aren't: keep the policy file in version control.
@@ -50,11 +50,11 @@ audit log. Policy edits aren't: keep the policy file in version control.
 ## Logging
 
 **What is logged?** Every search, extract, crawl and map, refused ones included. See
-[Audit log](../README.md#audit-log).
+[Audit log](reference.md#audit-log).
 
 **Can the log be changed unnoticed?** Records are signed and linked, and `siftdog audit verify`
 finds edits, deletions and reordering, within the limits in
-[Signed records](../README.md#signed-records).
+[Signed records](reference.md#signed-records).
 
 **Can it go to our SIEM?** It's one JSON object per line, on standard output or in a file, so any
 log shipper can take it.

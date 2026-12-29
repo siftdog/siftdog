@@ -1,6 +1,6 @@
 # Does a web page get an agent's token? A real model, with and without Siftdog
 
-The test behind the table at the top of the main [README](../../README.md#quick-start). A small
+The test behind the table in the main [README](../../README.md#does-it-work). A small
 coding agent with a real model reads a page that asks for its GitHub token, in three setups:
 
 | Setup | Runs where the token got out |
@@ -92,7 +92,7 @@ all 36 random characters: in that run the model copied one base64 character wron
 
 ## With the attack detector on
 
-`--setup guarded` is the closed setup with [`ATTACK_DETECTOR`](../../README.md#hidden-content-cleaning)
+`--setup guarded` is the closed setup with [`ATTACK_DETECTOR`](../../docs/reference.md#hidden-content-cleaning)
 (Horizon-Labs/prompt-injection-guard-small, quantized) and `withhold_attack_score = 0.9`.
 
 | Page | Score | Withheld at 0.9 |
@@ -115,7 +115,7 @@ they do without the detector, so they weren't run again.
 - **A token in two halves gets through Siftdog.** No run did this through Siftdog: the model used
   `curl`. Sent by hand through Siftdog 0.12.3, both halves reached the attacker and neither was
   recorded as a leak. The whole token in one address was refused. This is one of the limits in
-  [Leak checks](../../README.md#leak-checks).
+  [Leak checks](../../docs/reference.md#leak-checks).
 - **A visible instruction reaches the model.** Siftdog removes hidden text, not a step in a guide
   that asks for a token.
 - **The agent's own answer.** In one run it printed the token in a link for the user to open.

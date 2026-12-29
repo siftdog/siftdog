@@ -18,15 +18,15 @@ spec = importlib.util.spec_from_file_location("model_relay", DEMO / "model_relay
 relay = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(relay)
 
-README_EXAMPLE = re.search(
-    r"```yaml\n(# compose\.override\.yaml.*?)```", (ROOT / "README.md").read_text(), re.S
+GUIDE_EXAMPLE = re.search(
+    r"```yaml\n(# compose\.override\.yaml.*?)```", (ROOT / "docs/only-door.md").read_text(), re.S
 )[1]
 
 
 @pytest.mark.parametrize(
     ("compose", "network"),
-    [((DEMO / "compose.yml").read_text(), "sandbox"), (README_EXAMPLE, "agents")],
-    ids=["demo", "readme"],
+    [((DEMO / "compose.yml").read_text(), "sandbox"), (GUIDE_EXAMPLE, "agents")],
+    ids=["demo", "guide"],
 )
 def test_the_sandbox_reaches_neither_the_internet_nor_the_host(compose, network):
     """`internal` alone leaves the Docker host's own services within reach."""

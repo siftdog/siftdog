@@ -169,7 +169,7 @@ an answer from Siftdog and, in `us-east-1`, no S3 bucket but ECR's.
   from outside, close their networks too.
 - **The logs and the answer.** What the agent prints goes to CloudWatch, and what it answers goes to
   whoever called it.
-- **Siftdog's own limits**: see [Leak checks](../README.md#leak-checks) and the
+- **Siftdog's own limits**: see [Leak checks](reference.md#leak-checks) and the
   [threat model](threat-model.md).
 
 ## Other ways on AWS

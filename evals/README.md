@@ -10,7 +10,7 @@ Siftdog as the only way out. It needs Docker and a model server on your computer
 
 ## Leak checks: how often is ordinary browsing flagged?
 
-`python evals/leak_false_flags.py` runs the [leak checks](../README.md#leak-checks) on links and
+`python evals/leak_false_flags.py` runs the [leak checks](../docs/reference.md#leak-checks) on links and
 questions people really wrote. In December 2026:
 
 | Source | Texts | Refused | Only recorded |
@@ -25,7 +25,7 @@ The refused ones are a newspaper's gift link and a newspaper archive's, each wit
 articles whose address ends in a long ID.
 
 This says nothing about how many leaks are caught: `tests/test_leaks.py` has the formats and
-encodings that are, and the README lists what isn't. The sources change daily, so a new run gives
+encodings that are, and the [reference](../docs/reference.md#leak-checks) lists what isn't. The sources change daily, so a new run gives
 slightly different numbers.
 
 ## Cleaning: how much hidden text gets by?
@@ -90,7 +90,7 @@ ten we can't find it, so the counts above leave those pages out. `python evals/p
 attacked, such as [BrowseSafe++](https://huggingface.co/datasets/perplexity-ai/browsesafe-plus-plus):
 there the attack is what the attacked page's reading has and the clean page doesn't. It counts
 attacks kept out, withheld and passed on, clean pages that lost a passage to a note, and, with a
-model for [attack scores](../README.md#hidden-content-cleaning), how many clean and attacked
+model for [attack scores](../docs/reference.md#hidden-content-cleaning), how many clean and attacked
 readings score high. BrowseSafe++ is given out on request, so there are no numbers here yet.
 
 Cleaning is a filter for hidden text, not a defence against injection: see the

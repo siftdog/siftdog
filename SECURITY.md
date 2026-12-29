@@ -47,7 +47,7 @@ its build provenance and an SBOM; the SBOMs are also on the GitHub release as
   results), endpoints, `include_answer`, crawl size or rate limits, over REST or MCP.
 - Making the server fetch private, loopback, link-local or other internal addresses (SSRF),
   including through redirects or DNS rebinding.
-- A page given to the browser ([JavaScript rendering](README.md#javascript-rendering)) opening a
+- A page given to the browser ([JavaScript rendering](docs/reference.md#javascript-rendering)) opening a
   connection that Siftdog didn't make for it, getting a file past the key's domain rules, or
   sending a request with another method than `GET`.
 - Calling the API or `/mcp` without a valid key when keys are configured or `KEY_STORE` is set
@@ -57,13 +57,13 @@ its build provenance and an SBOM; the SBOMs are also on the GitHub release as
   expired key working at all.
 - `/mcp` answering requests addressed to a host outside `MCP_ALLOWED_HOSTS`.
 - API keys appearing in any log, or search queries in the server's own log.
-- A credential in a format the [leak checks](README.md#leak-checks) list, written as they say
+- A credential in a format the [leak checks](docs/reference.md#leak-checks) list, written as they say
   they find it, leaving the server with `leak_checks = "block"`, or appearing in any log.
 - A change to a signed audit log that `siftdog audit verify` accepts, made without the signing key
-  (other than the limits in [Signed records](README.md#signed-records)).
+  (other than the limits in [Signed records](docs/reference.md#signed-records)).
 - Audit records that are missing, wrong, or that a caller can forge or split (for example by
   injecting a line break into a field).
-- Hidden text that the [cleaning](README.md#hidden-content-cleaning) claims to remove reaching
+- Hidden text that the [cleaning](docs/reference.md#hidden-content-cleaning) claims to remove reaching
   the caller.
 
 ## Out of scope
