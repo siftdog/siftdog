@@ -28,6 +28,9 @@ services:
         required: false
     environment:
       SEARXNG_URL: http://searxng:8080
+      # The names /mcp answers to besides localhost. `api` is this service's name to the agents
+      # that `siftdog run` or a closed network put next to it (README: Make it the only door).
+      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-api,api:*}
       # The keys `siftdog keys create` makes, as hashes, in the siftdog-data volume.
       KEY_STORE: /data/keys.json
       # Signs the audit log, so changes to it show; made at first start. Check the log with:

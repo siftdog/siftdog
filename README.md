@@ -141,6 +141,55 @@ API, which can open addresses itself (web search and fetch tools, MCP servers, i
 links). Put a gateway in between that refuses those, like the demo's
 [`model_relay.py`](examples/only-door/model_relay.py).
 
+### Or start the agent with one command
+
+`siftdog run` does the same for one agent, without the second file. With Siftdog running
+(`docker compose up -d --wait`) and the `siftdog` command on this machine (`pipx install siftdog`):
+
+```bash
+siftdog run --image your-agent-image --workspace ./my-project -- your-agent-command
+```
+
+```
+siftdog run: closed network siftdog-run-74dc1286, isolated with Docker. Trying the ways out:
+  ok    a website by name: not reached
+  ok    a website by address: not reached
+  ok    a lookup of an outside name: not reached
+  ok    this machine (the Docker host): not reached
+  ok    the cloud's metadata service: not reached
+  ok    Siftdog: yes
+  ok    Siftdog takes this run's key: yes
+siftdog run: starting your-agent-image
+```
+
+It makes a network with no route out, puts Siftdog on it, makes a key for the run, and tries the
+ways out from inside. If one is open, it says which and doesn't start the agent. When the agent
+ends, the network and the key are removed, and `siftdog run` exits with the agent's exit code.
+
+- **What the agent gets**: `SIFTDOG_URL` and `SIFTDOG_KEY`, for the REST API or MCP at
+  `$SIFTDOG_URL/mcp` (if Siftdog wasn't started from its Compose file, `siftdog run` says which
+  `MCP_ALLOWED_HOSTS` that needs). The key is named `run-docker-<id>` in the audit log and gets the policy's
+  `[default]` rules. To run as an agent with rules of its own, set `SIFTDOG_KEY` to that agent's
+  key before `siftdog run`: it's used as it is, and none is made.
+- **What it sees of yours**: the `--workspace` folder, at `/workspace`, and the variables you
+  name with `-e NAME` or `-e NAME=VALUE`. Nothing else: not your home folder, not Docker's socket.
+- **How it's locked down**: no Linux capabilities, no new privileges, a read-only image (the
+  workspace, `/tmp` and its home are writable), 2 GB of memory and 512 processes, running as your
+  user and not the image's. `--writable`, `--user`, `--memory` and `--pids` change these.
+- **A second door, if the agent needs one**: `--connect <container>` lets the agent reach another
+  container of yours by name, such as a
+  [relay to your model's API](examples/only-door/model_relay.py). The agent can then reach
+  whatever that container can.
+- **`--check-only`** makes the network, tries the ways out and stops.
+
+This closes the agent's network. It isn't a jail for hostile code: a container shares your
+machine's kernel, and a flaw there or in Docker can let code out. On Linux,
+`--isolation gvisor` runs the same closed setup under [gVisor](https://gvisor.dev/), which puts
+its own kernel between the agent and yours. It's a preview: we run it in CI against Docker and
+gVisor on x86-64, and haven't tried to break out of it. It needs gVisor
+[installed for Docker](https://gvisor.dev/docs/user_guide/install/), and if it isn't,
+`siftdog run` stops: it never falls back to plain Docker.
+
 ### Agents in another sandbox
 
 [docs/sandboxes.md](docs/sandboxes.md) closes the network for Claude Code on your own computer,

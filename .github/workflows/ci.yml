@@ -56,6 +56,43 @@ jobs:
       - uses: actions/checkout@v7
       - run: ./examples/only-door/run.sh
 
+  closed-run:
+    # `siftdog run` with real containers (tests/test_run.py): an agent that reaches Siftdog and
+    # nothing else, and a check that finds the ways out of a weaker network. With Docker alone,
+    # then under gVisor.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install -e ".[dev]"
+      - name: Install gVisor as a Docker runtime
+        run: |
+          url=https://storage.googleapis.com/gvisor/releases/release/latest/x86_64
+          curl -fsSLO "$url/gvisor.tar.bz2" -O "$url/gvisor.tar.bz2.sha512"
+          sha512sum -c gvisor.tar.bz2.sha512
+          sudo mkdir -p /opt/gvisor
+          sudo tar -xjf gvisor.tar.bz2 -C /opt/gvisor
+          sudo /opt/gvisor/runsc install
+          sudo systemctl restart docker
+      - run: docker build -t siftdog:ci .
+      - name: Start Siftdog
+        run: |
+          docker run -d --name siftdog -p 127.0.0.1:8000:8000 siftdog:ci
+          for _ in $(seq 30); do
+            curl -sf http://127.0.0.1:8000/health && exit 0
+            sleep 1
+          done
+          docker logs siftdog
+          exit 1
+      - run: pytest tests/test_run.py
+        env:
+          SIFTDOG_RUN_TESTS: siftdog
+          SIFTDOG_RUN_ISOLATIONS: docker,gvisor
+
   browser:
     # JavaScript rendering with a real Chromium: tests/test_render.py's browser tests. First the
     # image the Compose files run, on the runner's own network, so that only its flags stand
