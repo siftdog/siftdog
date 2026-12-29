@@ -23,6 +23,7 @@ from .mcp_server import build_mcp
 from .policy import PolicyError, PolicySet
 from .providers import provider_error
 from .render import LAUNCH, shown_address
+from .run import main as closed_run
 from .search_check import without_userinfo
 from .signing import (
     Heads,
@@ -634,10 +635,14 @@ def main(argv: list[str] | None = None) -> None:
     if argv[:1] == ["audit"]:
         run_audit(argv[1:])
         return
+    if argv[:1] == ["run"]:
+        closed_run(argv[1:])
+        return
     parser = argparse.ArgumentParser(
         description="Run the Siftdog API server.",
         epilog="`siftdog keys create <agent-name>` makes an API key: see `siftdog keys --help`. "
-        "`siftdog audit verify` checks a signed audit log.",
+        "`siftdog audit verify` checks a signed audit log. `siftdog run` starts an agent in a "
+        "container whose only way to the web is Siftdog.",
     )
     parser.add_argument(
         "command",

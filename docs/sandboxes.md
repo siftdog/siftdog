@@ -41,6 +41,17 @@ can reach whatever listens on the host, such as a database or another container'
 Docker Engine 28 or later. Docs:
 [gateway modes](https://docs.docker.com/engine/network/port-publishing/).
 
+[`siftdog run`](../README.md#or-start-the-agent-with-one-command) makes such a network for one
+agent, checks from inside that nothing but Siftdog is within reach, and removes it afterwards.
+
+### With gVisor
+
+`siftdog run --isolation gvisor` starts the agent under [gVisor](https://gvisor.dev/) (Linux only),
+so its code talks to gVisor's kernel and not the machine's. The network is closed the same way.
+One thing differs if you set this up yourself: Docker's DNS doesn't answer inside gVisor, so the
+agent can't find Siftdog by its service name. Give Siftdog a fixed address on the closed network
+and the agent an `extra_hosts` line for it, which is what `siftdog run` does.
+
 ## Claude Code
 
 The sandbox covers shell commands only. Claude's own WebFetch and WebSearch, and MCP servers, run
