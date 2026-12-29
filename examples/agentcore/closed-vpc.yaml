@@ -1,0 +1,319 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  A network for Amazon Bedrock AgentCore Runtime whose only way to the web is Siftdog: no internet
+  or NAT gateway, DNS limited to the AWS names the agent needs, and one route to Siftdog in another
+  VPC. See docs/agentcore.md.
+
+Parameters:
+  SiftdogVpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: The VPC Siftdog runs in, in this account and Region. It has the internet access.
+  SiftdogRouteTableId:
+    Type: String
+    Description: The route table of Siftdog's subnet, for its answers to the agent
+  SiftdogSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: The security group of the instance Siftdog runs on
+  SiftdogPrivateIp:
+    Type: String
+    Description: The private IPv4 address of the instance Siftdog runs on
+    AllowedPattern: ^\d+\.\d+\.\d+\.\d+$
+  S3PrefixListId:
+    Type: String
+    Description: The Region's prefix list for S3 (com.amazonaws.<region>.s3)
+    AllowedPattern: ^pl-[0-9a-f]+$
+  ZoneA:
+    Type: AWS::EC2::AvailabilityZone::Name
+    Description: An Availability Zone AgentCore supports
+  ZoneB:
+    Type: AWS::EC2::AvailabilityZone::Name
+    Description: Another one
+  EcrRepository:
+    Type: String
+    Description: The name of the ECR repository with the agent's image
+  ModelArns:
+    Type: CommaDelimitedList
+    Description: >-
+      The Bedrock models the agent may call. For an inference profile, its ARN and those of the
+      models behind it.
+  AgentVpcCidr:
+    Type: String
+    Default: 10.90.0.0/24
+    Description: Must not overlap with Siftdog's VPC
+
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref AgentVpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true # for the endpoints' private DNS names
+      Tags: [{ Key: Name, Value: !Ref AWS::StackName }]
+
+  SubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Ref ZoneA
+      CidrBlock: !Select [0, !Cidr [!Ref AgentVpcCidr, 2, 7]]
+  SubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Ref ZoneB
+      CidrBlock: !Select [1, !Cidr [!Ref AgentVpcCidr, 2, 7]]
+
+  # The only routes: inside this VPC, to S3 for image layers, and to Siftdog's one address.
+  Routes:
+    Type: AWS::EC2::RouteTable
+    Properties: { VpcId: !Ref Vpc }
+  RoutesA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { RouteTableId: !Ref Routes, SubnetId: !Ref SubnetA }
+  RoutesB:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { RouteTableId: !Ref Routes, SubnetId: !Ref SubnetB }
+
+  # The agent can't use the NAT or internet gateway of Siftdog's VPC: peering doesn't pass that on.
+  Peering:
+    Type: AWS::EC2::VPCPeeringConnection
+    Properties: { VpcId: !Ref Vpc, PeerVpcId: !Ref SiftdogVpcId }
+  RouteToSiftdog:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref Routes
+      DestinationCidrBlock: !Sub "${SiftdogPrivateIp}/32"
+      VpcPeeringConnectionId: !Ref Peering
+  RouteBack:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref SiftdogRouteTableId
+      DestinationCidrBlock: !Ref AgentVpcCidr
+      VpcPeeringConnectionId: !Ref Peering
+  SiftdogFromAgent:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref SiftdogSecurityGroupId
+      Description: Agents on AgentCore
+      IpProtocol: tcp
+      FromPort: 8000
+      ToPort: 8000
+      CidrIp: !Ref AgentVpcCidr
+
+  EndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: AWS endpoints, for the agent only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          SourceSecurityGroupId: !Ref AgentSecurityGroup
+  AgentSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Agents on AgentCore. Siftdog and the AWS endpoints, nothing else
+      VpcId: !Ref Vpc
+      SecurityGroupEgress: # listing any replaces the default, which allows everything
+        - Description: Siftdog
+          IpProtocol: tcp
+          FromPort: 8000
+          ToPort: 8000
+          CidrIp: !Sub "${SiftdogPrivateIp}/32"
+        - Description: Image layers
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          DestinationPrefixListId: !Ref S3PrefixListId
+  AgentToEndpoints: # on its own because the two groups name each other
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !Ref AgentSecurityGroup
+      Description: AWS endpoints
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      DestinationSecurityGroupId: !Ref EndpointSecurityGroup
+
+  # Each endpoint has a policy, because the default lets anyone's credentials through: code in the
+  # sandbox could send data to another AWS account's logs, registry or bucket. These limit what
+  # can be reached, not whose credentials make the call, except at the model's endpoint: see
+  # "What is still open" in docs/agentcore.md.
+  EcrApiEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref SubnetA, !Ref SubnetB]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.ecr.api"
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: "*"
+            Action: ecr:GetAuthorizationToken
+            Resource: "*"
+          - Effect: Allow
+            Principal: "*"
+            Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
+            Resource: !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${EcrRepository}"
+  EcrDockerEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref SubnetA, !Ref SubnetB]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.ecr.dkr"
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: "*"
+            Action: ecr:GetAuthorizationToken
+            Resource: "*"
+          - Effect: Allow
+            Principal: "*"
+            Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
+            Resource: !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${EcrRepository}"
+  LogsEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref SubnetA, !Ref SubnetB]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.logs"
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: "*"
+            Action: logs:*
+            Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:*"
+  ModelEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref SubnetA, !Ref SubnetB]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.bedrock-runtime"
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: "*"
+            Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+            Resource: !Ref ModelArns
+            Condition:
+              StringEquals: { aws:PrincipalAccount: !Ref AWS::AccountId }
+  S3Endpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Gateway
+      RouteTableIds: [!Ref Routes]
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.s3"
+      PolicyDocument: # only the bucket ECR keeps image layers in
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: "*"
+            Action: s3:GetObject
+            Resource: !Sub "arn:${AWS::Partition}:s3:::prod-${AWS::Region}-starport-layer-bucket/*"
+
+  # Security groups don't apply to the VPC's own DNS server, and a name lookup can carry data out
+  # (<secret>.attacker.example). So it answers for these names only.
+  AllowedNames:
+    Type: AWS::Route53Resolver::FirewallDomainList
+    Properties:
+      Domains:
+        - !Sub "api.ecr.${AWS::Region}.${AWS::URLSuffix}"
+        - !Sub "${AWS::AccountId}.dkr.ecr.${AWS::Region}.${AWS::URLSuffix}"
+        - !Sub "logs.${AWS::Region}.${AWS::URLSuffix}"
+        - !Sub "bedrock-runtime.${AWS::Region}.${AWS::URLSuffix}"
+        - !Sub "prod-${AWS::Region}-starport-layer-bucket.s3.${AWS::Region}.${AWS::URLSuffix}"
+  AllNames:
+    Type: AWS::Route53Resolver::FirewallDomainList
+    Properties: { Domains: ["*"] }
+  DnsRules:
+    Type: AWS::Route53Resolver::FirewallRuleGroup
+    Properties:
+      FirewallRules:
+        - Priority: 100
+          Action: ALLOW
+          # Some of these names are aliases of others, which AWS picks. Without this the image can't
+          # be pulled. Asking for the other names directly is still refused.
+          FirewallDomainRedirectionAction: TRUST_REDIRECTION_DOMAIN
+          FirewallDomainListId: !Ref AllowedNames
+        - Priority: 200
+          Action: BLOCK
+          BlockResponse: NXDOMAIN
+          FirewallDomainListId: !Ref AllNames
+  DnsRulesOnVpc:
+    Type: AWS::Route53Resolver::FirewallRuleGroupAssociation
+    Properties:
+      FirewallRuleGroupId: !Ref DnsRules
+      VpcId: !Ref Vpc
+      Priority: 101
+
+  # Any code in the sandbox can use this role, so it can do little. From AWS's example policy,
+  # without tracing, metrics and AgentCore Identity.
+  AgentRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: bedrock-agentcore.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { aws:SourceAccount: !Ref AWS::AccountId }
+              ArnLike:
+                aws:SourceArn: !Sub "arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:*"
+      Policies:
+        - PolicyName: agent
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"
+              - Effect: Allow
+                Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
+                Resource: !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${EcrRepository}"
+              - Effect: Allow
+                Action: logs:DescribeLogGroups
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:*"
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:DescribeLogStreams
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/bedrock-agentcore/runtimes/*"
+              - Effect: Allow
+                Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+                Resource: !Ref ModelArns
+              - Sid: NoWebToolsButSiftdog # they run on AWS's side, where this network has no say
+                Effect: Deny
+                Action:
+                  - bedrock-websearch:*
+                  - bedrock:InvokeTool
+                Resource: "*"
+
+Outputs:
+  Subnets:
+    Value: !Join [",", [!Ref SubnetA, !Ref SubnetB]]
+  SecurityGroup:
+    Value: !Ref AgentSecurityGroup
+  RoleArn:
+    Value: !GetAtt AgentRole.Arn
