@@ -467,8 +467,11 @@ def test_urls_with_a_secret_are_never_fetched_or_resolved(
         resp = api.post(f"/{endpoint}", json={"urls" if endpoint == "extract" else "url": url})
     if endpoint == "extract":
         assert "leak check" in resp.json()["failed_results"][0]["error"]
+        # The caller got 200, and the log still doesn't call it ok.
+        assert (audit_of(tmp_path)["outcome"], audit_of(tmp_path)["status"]) == ("blocked", 200)
     else:
         assert resp.status_code == 403
+        assert audit_of(tmp_path)["outcome"] == "refused"
     assert audit_of(tmp_path)["leaks"] == [finding("url", "blocked")]
     log = (tmp_path / "audit.jsonl").read_text()
     assert encode(GITHUB) not in log and "[redacted github-token]" in log

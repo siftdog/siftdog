@@ -315,6 +315,11 @@ async def audited(
             record["sanitized"] = sanitized
         if leaks:
             record["leaks"] = leaks
+            # /extract answers 200 and lists a stopped URL among its failures. "ok" would hide it
+            # from anyone who reads the log by outcome.
+            stopped = any(leak.get("action") == "blocked" for leak in leaks)
+            if stopped and record.get("outcome") == "ok":
+                record["outcome"] = "blocked"
         record["duration_ms"] = round((time.perf_counter() - start) * 1000)
         if audit is not None:
             # In a thread: a page can put long URLs in the record, which take time to check.
