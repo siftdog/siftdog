@@ -4,11 +4,9 @@ Run your agent on [Amazon Bedrock AgentCore Runtime](https://docs.aws.amazon.com
 in a network with no way to the internet, and let it reach Siftdog, which searches and reads pages
 for it under your rules.
 
-> **Not run on AWS yet.** The settings are from AWS's documentation in December 2026. The template
-> passes CloudFormation's linter, and we tried the check in step 5 on Docker networks, one closed
-> and one open. Nobody has deployed the whole setup, so do
-> [step 5](#5-check-that-the-door-is-the-only-one) before you rely on it, and
-> [tell us](https://github.com/siftdog/siftdog/issues) what you had to change.
+> Tried on AWS in `us-east-1` on 28 December 2026, with one small agent: `check.py` found no way out
+> but Siftdog, and did find the ways out of the same agent in `PUBLIC` mode. Other Regions and the
+> [other ways](#other-ways-on-aws) are from AWS's documentation, not tried.
 
 ```
 agent on AgentCore  ──►  Siftdog, in a second VPC  ──►  the web
@@ -29,7 +27,8 @@ as they exist: see [cleaning up](#clean-up).
 
 ## 1. Run Siftdog
 
-On a Linux instance with Docker in the VPC that has internet access:
+On a Linux instance in the VPC that has internet access, with Docker and Docker Compose (Amazon
+Linux's Docker package comes without Compose):
 
 ```bash
 mkdir siftdog && cd siftdog
@@ -94,6 +93,10 @@ aws bedrock-agentcore-control create-agent-runtime \
   --environment-variables "SIFTDOG_URL=http://10.0.1.25:8000,SIFTDOG_KEY=$SIFTDOG_KEY"
 ```
 
+The first start can take about 10 minutes. If it fails, AWS may only say "An internal error
+occurred": the reason is in the CloudWatch log group
+`/aws/bedrock-agentcore/runtimes/<runtime ID>-DEFAULT`.
+
 The key is readable by the agent, and by anyone in your account who can read the runtime's settings.
 All it opens is Siftdog, under that key's rules.
 
@@ -112,6 +115,7 @@ version 1.71):
 import os
 
 from strands import Agent
+from strands.models import BedrockModel
 from strands.tools.mcp import MCPClient
 
 siftdog = MCPClient(
@@ -119,8 +123,10 @@ siftdog = MCPClient(
     headers={"Authorization": f"Bearer {os.environ['SIFTDOG_KEY']}"},
 )
 with siftdog:
-    agent = Agent(tools=siftdog.list_tools_sync())
+    agent = Agent(model=BedrockModel(model_id="MODEL_ID"), tools=siftdog.list_tools_sync())
 ```
+
+Name the model: the SDK's default is refused unless it's in `ModelArns`.
 
 ## 5. Check that the door is the only one
 
@@ -188,4 +194,5 @@ aws cloudformation delete-stack --stack-name siftdog-agent
 
 Wait for the runtime to be gone before you delete the stack: its network interfaces are in the
 stack's subnets, which can't be deleted until AgentCore releases them. Siftdog's instance is yours to
-stop.
+stop. AWS keeps two roles it made for AgentCore, `AWSServiceRoleForBedrockAgentCoreNetwork` and
+`AWSServiceRoleForBedrockAgentCoreRuntimeIdentity`. They cost nothing.

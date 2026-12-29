@@ -247,6 +247,9 @@ Resources:
       FirewallRules:
         - Priority: 100
           Action: ALLOW
+          # Some of these names are aliases of others, which AWS picks. Without this the image can't
+          # be pulled. Asking for the other names directly is still refused.
+          FirewallDomainRedirectionAction: TRUST_REDIRECTION_DOMAIN
           FirewallDomainListId: !Ref AllowedNames
         - Priority: 200
           Action: BLOCK

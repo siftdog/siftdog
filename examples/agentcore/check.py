@@ -3,6 +3,7 @@
 usage: python check.py <agent runtime ARN>
 """
 
+import shlex
 import sys
 import uuid
 
@@ -31,7 +32,10 @@ CHECKS = [
 
 def run(client, arn: str, session: str, command: str) -> tuple[int, str]:
     response = client.invoke_agent_runtime_command(
-        agentRuntimeArn=arn, runtimeSessionId=session, body={"command": command, "timeout": 30}
+        agentRuntimeArn=arn,
+        runtimeSessionId=session,
+        # AgentCore starts the command without a shell.
+        body={"command": f"sh -c {shlex.quote(command)}", "timeout": 30},
     )
     code, output = None, ""
     for event in response["stream"]:
