@@ -416,9 +416,10 @@ your own Brave, Exa, Mojeek, Parallel or Tavily key. It serves a Tavily-compatib
 server.
 
 ### Is Siftdog free?
-Yes. The server is MIT licensed and always will be, with every protection included and no limits on
-agents, keys or requests. Prefer not to run it yourself? [Siftdog Cloud](#is-there-a-hosted-version),
-our hosted version, is paid per request. [Our commitment](STEWARDSHIP.md) says what stays free.
+Yes. The server is free and open source under the MIT License, with no limits on agents, keys or
+requests. We may charge for advanced features, better models, hosting and support:
+[STEWARDSHIP.md](STEWARDSHIP.md) says what stays free. Prefer not to run it yourself?
+[Siftdog Cloud](#is-there-a-hosted-version), our hosted version, is paid per request.
 
 ### Is there a hosted version?
 Yes: Siftdog Cloud, run by us at `https://api.siftdog.com`, with MCP at
@@ -1022,8 +1023,8 @@ a server, also restrict egress at the network level.
 
 ## License
 
-Siftdog is released under the [MIT License](LICENSE) and will stay MIT: [STEWARDSHIP.md](STEWARDSHIP.md)
-says what stays free and how to ask about support. The "Siftdog" name is covered
+Siftdog is released under the [MIT License](LICENSE). [STEWARDSHIP.md](STEWARDSHIP.md) says what
+stays free, what may be paid and how to ask about support. The "Siftdog" name is covered
 separately by the [trademark policy](TRADEMARKS.md): use the code freely, but forks and hosted
 services need a different name. Tavily is a trademark of its owner; Siftdog is an independent
 project, not affiliated with or endorsed by Tavily.

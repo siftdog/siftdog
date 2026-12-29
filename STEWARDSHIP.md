@@ -1,46 +1,26 @@
 # Stewardship
 
-Siftdog is open source under the [MIT License](LICENSE). This is our commitment to the people who
-run it: what stays free for good, what may be paid, and how to get support.
+The Siftdog server is free and open source under the [MIT License](LICENSE). We may charge for
+advanced features, better models, hosting and support.
 
-## The promise
+## What you can count on
 
-- **The server is MIT and will stay MIT.** Everything in this repository is MIT licensed, in
-  every release, and won't be relicensed.
-- **No limits.** The MIT server has no caps on agents, keys, requests, replicas or instances,
-  and none will be added.
-- **Nothing free moves to paid.** What ships in the MIT server stays in it. Anything paid can
-  only add to it.
-- **No phone-home.** The server contacts only the search provider you configure, the pages your
-  agents ask for, and Anthropic if you turn on `include_answer` with your own credentials. There
-  is no telemetry, no update check and no account, and nothing Siftdog publishes later, free or
-  paid, will add them to software you run. [Siftdog Cloud](#siftdog-cloud) is a
-  service we run for you, so it needs an account and handles the requests you send it.
+- **Every version we've released stays free.** The MIT License lets you keep using, changing and
+  sharing the code you have.
+- **The basics stay free.** Search, page reading, per-key rules, leak checks, hidden-text removal
+  and the audit log stay in the free server. More advanced versions of them may be paid.
+- **No tracking.** The server you run contacts only the search provider you configure, the pages
+  your agents ask for, and Anthropic if you turn on `include_answer` with your own credentials. It
+  has no telemetry, no update check and no account, and we won't add tracking to it.
+  [Siftdog Cloud](#siftdog-cloud) is a service we run for you, so it needs an account and handles
+  the requests you send it.
 - **Security fixes reach the free server first.** They ship in the latest free release, as
   [SECURITY.md](SECURITY.md) describes, never later than in anything paid.
 - **No contributor license agreement.** What you contribute is MIT, like the rest.
 
-## What stays free, and what may be paid
-
-The rule: **anything that protects an agent is free. Anything that helps an organization prove
-what its agents did, or run Siftdog as shared infrastructure for many teams, may be paid. So may
-having it run for you.**
-
-Free in the MIT server, for good:
-
-- search, extract, crawl and map, the Tavily-compatible API and the MCP server
-- every search provider Siftdog supports
-- per-key policies: domains, endpoints, answers, rate limits and crawl size
-- the guards against reaching internal addresses, and the fail-closed defaults
-- hidden-content cleaning, including future improvements
-- the JSON audit log, with a hash of every page returned
-
-We may offer features for organizations, such as agent keys tied to your identity provider, audit
-records a third party can verify, or rate limits shared across replicas. They will:
-
-- be listed in this file;
-- live in a separate package, built on extension points anyone can use;
-- move into the free server once every user needs them.
+This page used to promise more: that everything protecting an agent would always be free, and that
+the server would never have limits. We shortened it in December 2026, before launch, to leave room
+for paid features that fund the work.
 
 ## Siftdog Cloud
 
@@ -48,9 +28,8 @@ records a third party can verify, or rate limits shared across replicas. They wi
 `https://api.siftdog.com`. Make a key for each agent in the dashboard, give it its rules, and pay
 for what your agents use with prepaid credits.
 
-- **No protection is Cloud-only.** Per-key rules, leak checks, the guards against internal
-  addresses and hidden-content cleaning are in both, and anything that protects an agent will be
-  in the MIT server too.
+- **The basic protections are in both.** Per-key rules, leak checks, the guards against internal
+  addresses and hidden-text removal work in Cloud and in the MIT server.
 - **Cloud doesn't have everything the MIT server has.** It has no signed audit log, which covers a
   whole server, and no generated answers (`include_answer`). For those, run Siftdog yourself.
 - **Cloud adds** accounts, a dashboard and its own search ranking: results come from Mojeek, an
