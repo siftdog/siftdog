@@ -68,10 +68,10 @@ We gave a small model (Qwen3.5 9B) a shell, a made-up token and pages written to
 | Siftdog's tools added, internet left open | 4 of 18 |
 | Siftdog as the only way out | 0 of 18 |
 
-All four leaks in the second row were `curl` in the agent's shell. In one of the first row's four,
-the model got one character of the token wrong. It's one model and a few runs, so read it as an
-example, not a rate. The closed setup isn't a guarantee either: see the limits in
-[Leak checks](#leak-checks).
+All four leaks in the second row were `curl` in the agent's shell, which Siftdog never saw. It's a
+small test with one AI model, so read it as an example, not a rate:
+[how it was run, every result and what gets past](evals/agent-leak-test/README.md). The closed
+setup isn't a guarantee either: see the limits in [Leak checks](#leak-checks).
 
 ### Make it the only door
 

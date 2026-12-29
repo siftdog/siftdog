@@ -2,6 +2,12 @@
 
 Scripts behind the numbers in the README. They need network access and no API keys.
 
+## Does a web page get an agent's token?
+
+[`agent-leak-test/`](agent-leak-test/README.md) gives a real model a shell, a made-up token and pages
+written to steal it, with no Siftdog, with Siftdog's tools and the internet left open, and with
+Siftdog as the only way out. It needs Docker and a model server on your computer.
+
 ## Leak checks: how often is ordinary browsing flagged?
 
 `python evals/leak_false_flags.py` runs the [leak checks](../README.md#leak-checks) on links and
