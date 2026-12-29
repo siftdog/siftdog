@@ -231,6 +231,14 @@ class AuditLog:
             record["key_id"] = key_id
         self.write({**record, "outcome": "refused", "status": status, "error": error})
 
+    def key_check(self, key: str, key_id: str | None = None) -> None:
+        """A caller asked whether its key is accepted (`GET /key`), and it is. Nothing was
+        searched or fetched: `siftdog run` asks this before it starts an agent."""
+        record: dict[str, Any] = {"time": _now(), "event": "key.check", "key": key}
+        if key_id:
+            record["key_id"] = key_id
+        self.write({**record, "outcome": "ok", "status": 200})
+
     def keys_event(self, event: str, **fields: Any) -> None:
         """`keys.loaded` or `keys.changed`: which keys the server accepts, never the keys."""
         self.write({"time": _now(), "event": event, **fields})

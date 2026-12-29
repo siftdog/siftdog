@@ -312,6 +312,20 @@ def create_app(
     async def health() -> dict:
         return {"status": "ok"}
 
+    @app.get("/key")
+    async def key_check(creds: HTTPAuthorizationCredentials | None = Depends(bearer)) -> dict:
+        """Whether the caller's key is accepted, and as which agent. Searches and fetches
+        nothing, and counts towards no limit: `siftdog run` asks before it starts an agent."""
+        policy = policies.check(creds.credentials if creds else None)
+        audit = current_audit()
+        if isinstance(policy, Refusal):
+            if audit:
+                audit.refusal("key.check", 401, policy.error, policy.key, policy.key_id)
+            raise HTTPException(401, detail={"error": policy.error})
+        if audit:
+            audit.key_check(policy.name, policy.key_id)
+        return {"agent": policy.name, "key_id": policy.key_id}
+
     @app.get(DIRECTORY_PATH, include_in_schema=False)
     async def key_directory(request: Request, service: SearchService = Depends(svc)) -> Response:
         """The public key requests are signed with (WEB_BOT_AUTH_KEY), for whoever checks them:

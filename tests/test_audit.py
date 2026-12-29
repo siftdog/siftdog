@@ -205,6 +205,28 @@ def test_refusals_are_recorded(audited_client, tmp_path):
     assert outside["fetches"] == []
 
 
+def test_asking_whether_a_key_is_accepted_is_recorded_as_that(audited_client, tmp_path):
+    """`siftdog run` asks before it starts an agent: the log should say so, not show a request
+    for pages that failed."""
+    with audited_client() as api:
+        accepted = api.get("/key", headers=AUTH)
+        refused = api.get("/key", headers={"Authorization": "Bearer not-a-key"})
+        missing = api.get("/key")
+    assert accepted.status_code == 200 and accepted.json()["agent"] == "docs"
+    assert refused.status_code == 401 and missing.status_code == 401
+    ok, no, none = records(tmp_path / "audit.jsonl")
+    assert {k: ok[k] for k in ("event", "key", "outcome", "status")} == {
+        "event": "key.check",
+        "key": "docs",
+        "outcome": "ok",
+        "status": 200,
+    }
+    assert "fetches" not in ok and "id" not in ok  # nothing was done
+    for record in (no, none):
+        assert record["event"] == "key.check" and record["key"] is None
+        assert record["outcome"] == "refused" and record["status"] == 401
+
+
 async def test_mcp_tool_calls_are_recorded(tmp_path, hits):
     settings = Settings(allow_private_networks=True, _env_file=None)
     fetcher = Fetcher(httpx.AsyncClient(transport=mock_transport()), settings)

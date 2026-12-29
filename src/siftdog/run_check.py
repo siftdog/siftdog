@@ -73,25 +73,35 @@ def siftdog_health(url: str) -> str | None:
         return None
 
 
+def status_of(request: urllib.request.Request) -> int | None:
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+            return response.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except OSError:
+        return None
+
+
 def siftdog_key(url: str, key: str) -> str | None:
-    """A request for no pages, with the key: answered 400 once the key is known, 401 until
-    then. (A body that isn't valid is answered 422 before the key is looked at, whatever the
-    key.) A server takes up to a second to see a new key."""
-    request = urllib.request.Request(
+    """Ask Siftdog whether it takes the key: `GET /key` answers 200 or 401, and its audit log
+    calls it `key.check`. Siftdog 0.14.0 and older have no such address (404): there, a
+    request for no pages is answered 400 once the key is known and 401 until then. (A body that
+    isn't valid would be answered 422 before the key is looked at, whatever the key.) A server
+    takes up to a second to see a new key."""
+    headers = {"Authorization": f"Bearer {key}"}
+    ask = urllib.request.Request(f"{url}/key", headers=headers)
+    older = urllib.request.Request(
         f"{url}/extract",
         data=b'{"urls": []}',
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        headers={**headers, "Content-Type": "application/json"},
     )
     until = time.monotonic() + 6
     while True:
-        try:
-            with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-                status = response.status
-        except urllib.error.HTTPError as e:
-            status = e.code
-        except OSError:
-            status = None
-        if status in (200, 400):
+        status = status_of(ask)
+        if status in (404, 405):
+            status = 200 if status_of(older) in (200, 400) else 401
+        if status == 200:
             return "the key was accepted"
         if time.monotonic() > until:
             return None

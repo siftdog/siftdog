@@ -593,9 +593,9 @@ docker compose up searxng -d    # uncomment its `ports:` in docker-compose.yml f
 
 ## API
 
-All endpoints take JSON `POST` bodies and an `Authorization: Bearer <key>` header (a legacy
-`api_key` body field is also accepted). With no keys configured, auth is off, which the server
-allows only on localhost (or with `ALLOW_NO_AUTH=true`).
+All endpoints but `/key` take JSON `POST` bodies, and all take an `Authorization: Bearer <key>`
+header (a legacy `api_key` body field is also accepted). With no keys configured, auth is off,
+which the server allows only on localhost (or with `ALLOW_NO_AUTH=true`).
 
 | Endpoint   | Purpose | Key parameters |
 |------------|---------|----------------|
@@ -603,6 +603,7 @@ allows only on localhost (or with `ALLOW_NO_AUTH=true`).
 | `/extract` | Clean content from up to 20 URLs | `urls`, `extract_depth`, `format` (`markdown`/`text`), `include_images`, `render_js` |
 | `/crawl`   | Crawl a site and return page content | `url`, `max_depth`, `max_breadth`, `limit`, `select_paths`, `exclude_paths`, `select_domains`, `exclude_domains`, `allow_external`, `format`, `render_js` |
 | `/map`     | List a site's URLs without content | same traversal parameters as `/crawl` |
+| `GET /key` | Whether your key is accepted, and as which agent: `{"agent": "claude-code", "key_id": "..."}`. Searches and fetches nothing, and counts towards no limit | none |
 
 `/extract` returns a page's main content. Where little of a page looks like an article, as on lists,
 profiles and landing pages, that is all of its text but the header, menus, footer and comments. Reader
@@ -818,6 +819,9 @@ is on by default and writes to stdout; set `AUDIT_LOG` to a file path to write t
 - Refused requests are recorded too: `outcome: "refused"` with the status (`401`, `403`,
   `429`) and reason. Requests with a missing or invalid key are logged with `key: null`; with
   an expired key, `key` and `key_id` name it.
+- `key.check` is a caller asking whether its key is accepted (`GET /key`). Nothing was searched
+  or fetched. [`siftdog run`](#or-start-the-agent-with-one-command) asks once before it starts an
+  agent, so each run begins with one.
 - Keys themselves are recorded, never their secrets: a `keys.loaded` line when the server starts
   (`required`, and `keys`: each key's name, `source`, and `key_id` and `expires` where they
   apply), and a `keys.changed` line when keys are made, rotated or revoked while it runs

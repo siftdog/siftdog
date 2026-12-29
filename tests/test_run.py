@@ -388,23 +388,41 @@ def test_the_check_is_sent_whole_and_needs_nothing_but_python():
     assert imported <= sys.stdlib_module_names
 
 
-@pytest.mark.parametrize(("status", "accepted"), [(400, True), (200, True), (401, False)])
-def test_the_check_tells_an_accepted_key_from_a_refused_one(status, accepted, monkeypatch):
-    """Siftdog answers a request for no pages 400 with a good key, 401 without. (422 would say
-    nothing: a body that isn't valid is refused before the key is looked at.)"""
+@pytest.mark.parametrize(
+    ("key_status", "extract_status", "accepted", "asked"),
+    [
+        (200, None, True, ["GET /key"]),
+        (401, None, False, ["GET /key"]),
+        # Siftdog 0.14.0 and older: no /key, so a request for no pages says it.
+        (404, 400, True, ["GET /key", "POST /extract"]),
+        (404, 401, False, ["GET /key", "POST /extract"]),
+        (404, 422, False, ["GET /key", "POST /extract"]),  # says nothing about the key
+    ],
+)
+def test_the_check_tells_an_accepted_key_from_a_refused_one(
+    key_status, extract_status, accepted, asked, monkeypatch
+):
     from http.server import BaseHTTPRequestHandler, HTTPServer
     from threading import Thread
 
     from siftdog import run_check
 
-    bodies = []
+    seen, bodies = [], []
 
     class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        def answer(self, status):
+            seen.append(f"{self.command} {self.path}")
+            assert self.headers["Authorization"] == "Bearer a-key"
             self.send_response(status)
             self.send_header("Content-Length", "0")
             self.end_headers()
+
+        def do_GET(self):
+            self.answer(key_status)
+
+        def do_POST(self):
+            bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.answer(extract_status)
 
         def log_message(self, *args):
             pass
@@ -418,7 +436,8 @@ def test_the_check_tells_an_accepted_key_from_a_refused_one(status, accepted, mo
     finally:
         server.shutdown()
     assert bool(found) is accepted
-    assert bodies[0] == {"urls": []}  # valid, so that Siftdog gets as far as the key
+    assert seen[: len(asked)] == asked
+    assert all(body == {"urls": []} for body in bodies)  # valid: Siftdog gets as far as the key
 
 
 # With real containers.
