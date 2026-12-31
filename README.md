@@ -64,6 +64,11 @@ relay, Claude Code, Docker Compose and gVisor. There are guides for
 [E2B, Vercel, Cloudflare and other sandboxes](https://github.com/siftdog/siftdog/blob/main/docs/sandboxes.md)
 and for [Amazon Bedrock AgentCore](https://github.com/siftdog/siftdog/blob/main/docs/agentcore.md).
 
+**Then list the sites the agent needs.** By default it may open any public site through Siftdog, and
+the address it asks for can carry data out. The leak checks refuse known kinds of credentials, not
+everything. Set [`allowed_domains`](https://docs.siftdog.com/rules/) for any agent that handles
+secrets or customer data.
+
 <a id="use-with-mcp-clients-claude-cursor-"></a>
 
 ### Or add the MCP server to Claude Code
