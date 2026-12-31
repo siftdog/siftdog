@@ -62,10 +62,22 @@ docker compose run --rm --entrypoint curl agent http://api:8000/health
 **4. Start the agent** with `docker compose up -d`. It searches and reads through the REST API at
 `SIFTDOG_URL` or MCP at `http://api:8000/mcp`, sending its key as `Authorization: Bearer <key>`.
 
-Two things still leave the sandbox. Search queries go to your search provider, after the leak
-checks and on the record. And if the agent calls a hosted model from inside, it needs a way to that
-API, which can open addresses itself (web search and fetch tools, MCP servers, images given as
-links). Put a gateway in between that refuses those, like the demo's
+Three things still leave the sandbox. Search queries go to your search provider, and the addresses
+the agent opens go to the sites it reads. Both pass the leak checks first and are on the record, but
+those checks know only certain kinds of credentials. To limit where addresses can go, list the sites
+this agent needs:
+
+```toml
+[keys.my-agent]
+allowed_domains = ["docs.python.org", "github.com"]
+```
+
+In Siftdog's `compose.yml`, this goes under `POLICY`. Apply it with `docker compose up -d`. Without a
+list, the agent may open any public site.
+
+The third is a hosted model. If the agent calls one from inside, it needs a way to that API, which
+can open addresses itself (web search and fetch tools, MCP servers, images given as links). Put a
+gateway in between that refuses those, like the demo's
 [`model_relay.py`](../examples/only-door/model_relay.py).
 
 ## With one command: `siftdog run`
@@ -99,6 +111,9 @@ ends, the network and the key are removed, and `siftdog run` exits with the agen
   `[default]` rules. It stops working after 24 hours even if the agent is still running: give a
   longer run more with `--expires 7d`. To run as an agent with rules of its own, set
   `SIFTDOG_KEY` to that agent's key before `siftdog run`: it's used as it is, and none is made.
+- **Limit its sites**: a key made by `siftdog run` gets the `[default]` rules, which allow every public
+  site unless you change them. For an agent with secrets, make a key with its own `allowed_domains`
+  and pass it as `SIFTDOG_KEY`.
 - **Claude Code**: put this in the workspace as `.mcp.json` and start it with
   `claude --mcp-config /workspace/.mcp.json`. Claude Code fills in the two variables itself:
 
