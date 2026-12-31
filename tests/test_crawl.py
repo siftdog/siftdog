@@ -212,3 +212,28 @@ async def test_a_link_that_fails_is_left_out():
     fetcher = site({"/": "/gone /fine", "/fine": ""})
     _, _, docs = await traverse(CrawlRequest(url="https://a.example/"), fetcher, fetch_leaves=True)
     assert urls(docs) == ["https://a.example/", "https://a.example/fine"]
+
+
+async def test_links_that_fail_are_replaced_by_the_next_ones():
+    gone = [f"/gone{i}" for i in range(6)]
+    fine = [f"/p{i}" for i in range(14)]
+    fetcher = site({"/": " ".join(gone + fine), **dict.fromkeys(fine, "")})
+    req = CrawlRequest(url="https://a.example/", limit=10)
+    _, _, docs = await traverse(req, fetcher, fetch_leaves=True)
+    assert urls(docs) == ["https://a.example/", *(f"https://a.example{path}" for path in fine[:9])]
+
+
+async def test_a_site_of_broken_links_is_not_tried_without_end(monkeypatch):
+    fetcher = site({"/": " ".join(f"/gone{i}" for i in range(100))})
+    asked = []
+    fetch = fetcher.fetch
+
+    async def counted(url, **kwargs):
+        asked.append(url)
+        return await fetch(url, **kwargs)
+
+    monkeypatch.setattr(fetcher, "fetch", counted)
+    req = CrawlRequest(url="https://a.example/", limit=10, max_breadth=100)
+    _, _, docs = await traverse(req, fetcher, fetch_leaves=True)
+    assert urls(docs) == ["https://a.example/"]
+    assert len(asked) == 20

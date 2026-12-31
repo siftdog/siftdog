@@ -187,7 +187,8 @@ async def traverse(
     A link can redirect anywhere, so a page is kept only if the filters allow the URL it ended
     up at too, and only once however many links led to it. `agent` is the caller's name, for
     Fetcher. Raises FilterError for patterns that can't be used, and StartPageError when the
-    start page can't be fetched; other pages that fail are left out."""
+    start page can't be fetched. Other pages that fail are left out, and the next links take their
+    place until 2 * limit pages have been asked for."""
     base_url = normalize_start_url(req.url)
     url_filter = await _UrlFilter.build(
         req, (urlsplit(base_url).hostname or "").removeprefix("www.")
@@ -197,6 +198,7 @@ async def traverse(
     fetched_urls: set[str] = set()  # final URLs of the pages kept, after redirects
     frontier = [base_url]
     docs: list[Document] = []
+    tries = 2 * req.limit  # pages that may still be asked for
 
     for depth in range(req.max_depth + 1):
         if not frontier:
@@ -205,28 +207,32 @@ async def traverse(
             break
         if not fetch_leaves and (depth == req.max_depth or len(discovered) >= req.limit):
             break
-        batch = frontier[: req.limit - len(docs)]
-        fetched = await asyncio.gather(
-            *(_fetch_doc(fetcher, u, fmt, advanced, allow, read, agent) for u in batch)
-        )
-        if depth == 0 and isinstance(fetched[0], FetchError):
-            raise StartPageError(base_url, str(fetched[0]))
         next_frontier: list[str] = []
-        for doc in fetched:
-            if isinstance(doc, FetchError) or doc.url in fetched_urls:
-                continue  # failed, or redirected to a page already kept
-            seen.add(doc.url)  # final URL after redirects
-            if depth > 0 and not await url_filter.allowed([doc.url]):
-                continue  # redirected outside the filters (the start URL is always kept)
-            fetched_urls.add(doc.url)
-            docs.append(doc)
-            if depth == req.max_depth:
-                continue
-            new_links = await url_filter.allowed([u for u in doc.links if u not in seen], allow)
-            for link in new_links[: req.max_breadth]:
-                seen.add(link)
-                discovered.append(link)
-                next_frontier.append(link)
+        waiting = frontier
+        while waiting and tries and len(docs) < req.limit:
+            room = min(req.limit - len(docs), tries)
+            batch, waiting = waiting[:room], waiting[room:]
+            tries -= len(batch)
+            fetched = await asyncio.gather(
+                *(_fetch_doc(fetcher, u, fmt, advanced, allow, read, agent) for u in batch)
+            )
+            if depth == 0 and isinstance(fetched[0], FetchError):
+                raise StartPageError(base_url, str(fetched[0]))
+            for doc in fetched:
+                if isinstance(doc, FetchError) or doc.url in fetched_urls:
+                    continue  # failed, or redirected to a page already kept
+                seen.add(doc.url)  # final URL after redirects
+                if depth > 0 and not await url_filter.allowed([doc.url]):
+                    continue  # redirected outside the filters (the start URL is always kept)
+                fetched_urls.add(doc.url)
+                docs.append(doc)
+                if depth == req.max_depth:
+                    continue
+                new_links = await url_filter.allowed([u for u in doc.links if u not in seen], allow)
+                for link in new_links[: req.max_breadth]:
+                    seen.add(link)
+                    discovered.append(link)
+                    next_frontier.append(link)
         frontier = next_frontier
     return base_url, discovered[: req.limit], docs[: req.limit]
 
