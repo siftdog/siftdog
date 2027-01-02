@@ -10,7 +10,7 @@ Other self-hosted tools that fetch pages for agents:
 
 | | Siftdog | [Firecrawl](https://github.com/firecrawl/firecrawl) | [crw](https://github.com/fastcrw/crw) |
 |---|---|---|---|
-| License | MIT | AGPL-3.0 | AGPL-3.0 |
+| License | Apache 2.0 | AGPL-3.0 | AGPL-3.0 |
 | Search source | SearXNG, or your Brave, Exa, Mojeek, Parallel or Tavily key | SearXNG if configured, else DuckDuckGo | SearXNG (bundled) |
 | Tavily-compatible API | Yes | No (own API) | No (Firecrawl-compatible) |
 | JavaScript rendering | Yes, for pages that need it (Chromium, which can't reach the network itself) | Yes | Yes (Lightpanda, Chrome fallback) |

@@ -1,9 +1,9 @@
 # Siftdog trademark policy
 
-Siftdog's code is open source under the [MIT License](LICENSE). You can use, modify, host
-and sell it. The **name "Siftdog"** and any Siftdog logos are trademarks of the project's
-maintainer ([@khsarvar](https://github.com/khsarvar)), and the MIT License doesn't grant rights
-to them.
+Siftdog's code is open source under the [Apache License 2.0](LICENSE). You can use, modify,
+host and sell it. The **name "Siftdog"** and any Siftdog logos are trademarks of the project's
+maintainer ([@khsarvar](https://github.com/khsarvar)), and the Apache License doesn't
+grant rights to them.
 
 This policy exists so that people can tell whether they're using the official project. It
 isn't meant to restrict what you do with the code.

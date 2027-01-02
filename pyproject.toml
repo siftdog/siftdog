@@ -7,8 +7,8 @@ name = "siftdog"
 version = "0.15.0"
 description = "Governed web access for AI agents, self-hosted: search, page reading and crawling under per-agent rules, leak checks and a signed audit log. Can be a sandboxed agent's only door to the web. Tavily-compatible API and MCP over SearXNG, Brave, Exa, Parallel or Tavily."
 readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE", "src/siftdog/htmlsift_mini/LICENSE"]
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "src/siftdog/htmlsift_mini/LICENSE"]
 requires-python = ">=3.11"
 authors = [{ name = "Sarvar" }]
 keywords = [
@@ -67,7 +67,7 @@ siftdog = "siftdog.__main__:main"
 packages = ["src/siftdog"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/siftdog", "tests", "README.md", "LICENSE", "pyproject.toml", "policy.example.toml"]
+include = ["src/siftdog", "tests", "README.md", "LICENSE", "NOTICE", "pyproject.toml", "policy.example.toml"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/siftdog/siftdog/actions/workflows/ci.yml/badge.svg)](https://github.com/siftdog/siftdog/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/siftdog.svg)](https://pypi.org/project/siftdog/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/siftdog/siftdog/blob/main/LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](https://github.com/siftdog/siftdog/blob/main/LICENSE)
 [![Siftdog MCP server](https://glama.ai/mcp/servers/siftdog/siftdog/badges/score.svg)](https://glama.ai/mcp/servers/siftdog/siftdog)
 
 **[Docs](https://docs.siftdog.com/) · [Website](https://siftdog.com/) · [Threat model](https://github.com/siftdog/siftdog/blob/main/docs/threat-model.md) · [Benchmark](https://siftdog.com/benchmark/) · [Siftdog Cloud](https://siftdog.com/pricing/)**
@@ -168,9 +168,9 @@ same tools and per-key rules, but no signed audit log or JavaScript rendering:
 
 ## License
 
-[MIT](https://github.com/siftdog/siftdog/blob/main/LICENSE).
+[Apache 2.0](https://github.com/siftdog/siftdog/blob/main/LICENSE). Versions up to 0.15.0 are under MIT.
 [STEWARDSHIP.md](https://github.com/siftdog/siftdog/blob/main/STEWARDSHIP.md) says what stays free. The
-bundled htmlsift model is by Aleksi Koivu, under
+bundled htmlsift model is by Aleksi Koivu, also under
 [Apache 2.0](https://github.com/siftdog/siftdog/blob/main/src/siftdog/htmlsift_mini/LICENSE). The Siftdog
 name is covered by the [trademark policy](https://github.com/siftdog/siftdog/blob/main/TRADEMARKS.md).
 Siftdog isn't affiliated with Tavily.
