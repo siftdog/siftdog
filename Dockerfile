@@ -1,7 +1,7 @@
 FROM python:3.12-slim
 
 WORKDIR /app
-COPY pyproject.toml README.md LICENSE ./
+COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY src ./src
 # With Playwright, which drives the Chromium in the Compose files' browser service (BROWSER_URL;
 # see render.py): the version docker/browser/Dockerfile downloads Chromium with, so the two

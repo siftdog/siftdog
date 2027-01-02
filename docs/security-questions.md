@@ -80,14 +80,14 @@ latest release and a public advisory. See [SECURITY.md](../SECURITY.md).
 
 **What does it protect against, and what not?** See the [threat model](threat-model.md).
 
-**What's the license?** MIT.
+**What's the license?** Apache 2.0. Versions up to 0.15.0 are under MIT.
 
 ## The organization
 
 **Do you have SOC 2, ISO 27001 or a penetration test report?** No. Siftdog is an open-source project
 maintained by one person. The code, tests and release workflow are public for you to review.
 
-**What if the project stops?** You have the source under MIT and images you can copy to your own
+**What if the project stops?** You have the source under Apache 2.0 and images you can copy to your own
 registry. Nothing in the server depends on a service of ours.
 
 **Is there support with an SLA?** Not as a standard offer. Email
